@@ -1,0 +1,14 @@
+[
+  {"name": "store_id", "type": "STRING", "mode": "REQUIRED", "description": "Unique Australian store identifier (STR001-STR100)."},
+  {"name": "store_name", "type": "STRING", "mode": "REQUIRED", "description": "Store display name including suburb."},
+  {"name": "store_type", "type": "STRING", "mode": "REQUIRED", "description": "Store format: Supermarket, Metro Express, or Hypermarket."},
+  {"name": "store_category", "type": "STRING", "mode": "REQUIRED", "description": "Store size tier: Small Format, Standard Full-Line, or Flagship Large."},
+  {"name": "store_country", "type": "STRING", "mode": "REQUIRED", "description": "Country where store operates (Australia)."},
+  {"name": "store_state", "type": "STRING", "mode": "REQUIRED", "description": "Australian state or territory code (NSW, VIC, QLD, WA, SA, TAS, ACT, NT)."},
+  {"name": "store_postcode", "type": "STRING", "mode": "REQUIRED", "description": "4-digit Australian postcode."},
+  {"name": "store_address", "type": "STRING", "mode": "REQUIRED", "description": "Synthetic street address in Australia."},
+  {"name": "store_contact", "type": "STRING", "mode": "REQUIRED", "description": "Synthetic store phone number and email contact."},
+  {"name": "region_cluster", "type": "STRING", "mode": "REQUIRED", "description": "Geographic trading cluster: Metro, Suburban, or Regional."},
+  {"name": "store_size_sqm", "type": "INT64", "mode": "REQUIRED", "description": "Trading floor area in square metres."},
+  {"name": "total_shelf_facings_capacity", "type": "INT64", "mode": "REQUIRED", "description": "Maximum total shelf facings available across the store for constrained range optimization."}
+]

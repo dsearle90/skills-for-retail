@@ -1,0 +1,17 @@
+{
+  "tables": {
+    "articles": "dim_product",
+    "stores": "dim_store",
+    "ranging": "fact_store_inventory_current",
+    "sales": "fact_pos_line_items",
+    "commercial_plan": "plan_promo_calendar"
+  },
+  "columns": {
+    "sku_nbr": "item_id",
+    "sku_name": "item_description",
+    "sku_subtotal": "net_sales_amt",
+    "sku_units_sold": "qty_sold",
+    "transaction_dt": "txn_timestamp",
+    "gross_margin": "gross_margin_amt"
+  }
+}

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Skills for Retail — Operating at a Higher Altitude">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="googleBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4285F4"/>
+      <stop offset="28%" stop-color="#4285F4"/>
+      <stop offset="28%" stop-color="#EA4335"/>
+      <stop offset="52%" stop-color="#EA4335"/>
+      <stop offset="52%" stop-color="#FBBC05"/>
+      <stop offset="76%" stop-color="#FBBC05"/>
+      <stop offset="76%" stop-color="#34A853"/>
+      <stop offset="100%" stop-color="#34A853"/>
+    </linearGradient>
+    <linearGradient id="climbLine" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4285F4"/>
+      <stop offset="35%" stop-color="#34A853"/>
+      <stop offset="70%" stop-color="#FBBC05"/>
+      <stop offset="100%" stop-color="#EA4335"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <style>
+      .title { font-family: 'Google Sans', 'Product Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-weight: 700; }
+      .sub { font-family: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-weight: 400; }
+      .mono { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 600; }
+      @keyframes pulse { 0%, 100% { r: 9; opacity: 1; } 50% { r: 12; opacity: 0.85; } }
+      @keyframes dash { to { stroke-dashoffset: 0; } }
+      .node4 { animation: pulse 2.6s ease-in-out infinite; }
+      .curve { stroke-dasharray: 700; stroke-dashoffset: 700; animation: dash 2.2s ease-out forwards; }
+    </style>
+  </defs>
+
+  <!-- Card Background -->
+  <rect width="1200" height="320" rx="20" fill="url(#bgGrad)"/>
+
+  <!-- Subtle Grid Lines -->
+  <g stroke="#334155" stroke-opacity="0.35" stroke-width="1">
+    <line x1="720" y1="60" x2="1140" y2="60"/>
+    <line x1="720" y1="120" x2="1140" y2="120"/>
+    <line x1="720" y1="180" x2="1140" y2="180"/>
+    <line x1="720" y1="240" x2="1140" y2="240"/>
+  </g>
+
+  <!-- Top 4-Color Google Bar -->
+  <rect x="0" y="0" width="1200" height="7" rx="3" fill="url(#googleBar)"/>
+
+  <!-- Left Content: Googley Pill + Title + Subtitle -->
+  <g transform="translate(56, 56)">
+    <!-- Pill Badge -->
+    <rect x="0" y="0" width="292" height="32" rx="16" fill="#1E293B" stroke="#4285F4" stroke-width="1.2"/>
+    <circle cx="18" cy="16" r="4.5" fill="#4285F4"/>
+    <circle cx="31" cy="16" r="4.5" fill="#EA4335"/>
+    <circle cx="44" cy="16" r="4.5" fill="#FBBC05"/>
+    <circle cx="57" cy="16" r="4.5" fill="#34A853"/>
+    <text x="74" y="21" fill="#E2E8F0" font-size="13" class="mono">GEMINI AGENT SKILLS · RETAIL</text>
+
+    <!-- Main Title -->
+    <text x="0" y="92" fill="#FFFFFF" font-size="52" letter-spacing="-0.8" class="title">
+      Skills for <tspan fill="#4285F4">R</tspan><tspan fill="#EA4335">e</tspan><tspan fill="#FBBC05">t</tspan><tspan fill="#4285F4">a</tspan><tspan fill="#34A853">i</tspan><tspan fill="#EA4335">l</tspan>
+    </text>
+
+    <!-- Subtitle -->
+    <text x="0" y="134" fill="#CBD5E1" font-size="21" class="sub">
+      Operating at a higher altitude in grocery and retail.
+    </text>
+    <text x="0" y="164" fill="#CBD5E1" font-size="21" class="sub">
+      From plain-English sales queries to a 50-SKU range review.
+    </text>
+
+    <!-- Feature Chips -->
+    <g transform="translate(0, 192)" font-size="13" class="mono">
+      <rect x="0" y="0" width="144" height="30" rx="8" fill="#4285F4" fill-opacity="0.18" stroke="#4285F4" stroke-opacity="0.6"/>
+      <text x="14" y="20" fill="#93C5FD">BigQuery + SQL</text>
+
+      <rect x="156" y="0" width="154" height="30" rx="8" fill="#34A853" fill-opacity="0.18" stroke="#34A853" stroke-opacity="0.6"/>
+      <text x="170" y="20" fill="#86EFAC">TimesFM Zero-Shot</text>
+
+      <rect x="322" y="0" width="166" height="30" rx="8" fill="#FBBC05" fill-opacity="0.18" stroke="#FBBC05" stroke-opacity="0.6"/>
+      <text x="336" y="20" fill="#FDE047">NPD Halo &amp; Monte Carlo</text>
+
+      <rect x="500" y="0" width="156" height="30" rx="8" fill="#EA4335" fill-opacity="0.18" stroke="#EA4335" stroke-opacity="0.6"/>
+      <text x="514" y="20" fill="#FCA5A5">50-SKU Optimizer</text>
+    </g>
+  </g>
+
+  <!-- Right Graphic: 4-Altitude Climb Curve -->
+  <g transform="translate(0, 0)">
+    <path d="M 745 245 C 810 245, 835 190, 880 185 C 930 180, 955 130, 1005 125 C 1050 120, 1075 75, 1118 68"
+          fill="none" stroke="url(#climbLine)" stroke-width="4.5" stroke-linecap="round" class="curve"/>
+
+    <!-- Altitude 1 -->
+    <circle cx="745" cy="245" r="8" fill="#4285F4" filter="url(#glow)"/>
+    <text x="745" y="274" text-anchor="middle" fill="#93C5FD" font-size="12" class="mono">ALT 1</text>
+    <text x="745" y="290" text-anchor="middle" fill="#94A3B8" font-size="11" class="sub">Sales &amp; KPIs</text>
+
+    <!-- Altitude 2 -->
+    <circle cx="880" cy="185" r="8" fill="#34A853" filter="url(#glow)"/>
+    <text x="880" y="214" text-anchor="middle" fill="#86EFAC" font-size="12" class="mono">ALT 2</text>
+    <text x="880" y="230" text-anchor="middle" fill="#94A3B8" font-size="11" class="sub">TimesFM SOH</text>
+
+    <!-- Altitude 3 -->
+    <circle cx="1005" cy="125" r="8" fill="#FBBC05" filter="url(#glow)"/>
+    <text x="1005" y="154" text-anchor="middle" fill="#FDE047" font-size="12" class="mono">ALT 3</text>
+    <text x="1005" y="170" text-anchor="middle" fill="#94A3B8" font-size="11" class="sub">NPD Swap</text>
+
+    <!-- Altitude 4 -->
+    <circle cx="1118" cy="68" r="10" fill="#EA4335" filter="url(#glow)" class="node4"/>
+    <text x="1118" y="44" text-anchor="middle" fill="#FCA5A5" font-size="12" class="mono">ALT 4</text>
+    <text x="1062" y="96" text-anchor="middle" fill="#F8FAFC" font-size="12" class="title">Range Review</text>
+  </g>
+</svg>

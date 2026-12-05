@@ -1,0 +1,16 @@
+[
+  {"name": "basket_key", "type": "STRING", "mode": "REQUIRED", "description": "Unique POS transaction/basket ID; shared across all line items purchased together (enables basket affinity and halo-effect analysis)."},
+  {"name": "transaction_dt", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp of the POS transaction (18 months of daily history ending 2026-11-22)."},
+  {"name": "transaction_total", "type": "FLOAT64", "mode": "REQUIRED", "description": "Total basket value in AUD across all line items in basket_key (flattened/duplicated per item row)."},
+  {"name": "sku_nbr", "type": "STRING", "mode": "REQUIRED", "description": "SKU identifier joining to articles.sku_nbr."},
+  {"name": "sku_price", "type": "FLOAT64", "mode": "REQUIRED", "description": "Actual unit selling price paid in AUD (reflects promotional discounts when is_promo is TRUE)."},
+  {"name": "sku_units_sold", "type": "INT64", "mode": "REQUIRED", "description": "Quantity of units of this SKU purchased in this basket."},
+  {"name": "sku_subtotal", "type": "FLOAT64", "mode": "REQUIRED", "description": "Extended line-item sales value in AUD (sku_price * sku_units_sold)."},
+  {"name": "store_id", "type": "STRING", "mode": "REQUIRED", "description": "Store identifier joining to stores.store_id."},
+  {"name": "loyalty_member_id", "type": "STRING", "mode": "NULLABLE", "description": "Synthetic loyalty member ID (~65% of baskets) for repeat-purchase and brand-switching analysis."},
+  {"name": "is_promo", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE if the SKU was sold on promotion in this transaction."},
+  {"name": "unit_cost", "type": "FLOAT64", "mode": "REQUIRED", "description": "Wholesale unit cost in AUD at time of sale."},
+  {"name": "gross_margin", "type": "FLOAT64", "mode": "REQUIRED", "description": "Line-item gross margin dollars in AUD (sku_subtotal - unit_cost * sku_units_sold)."},
+  {"name": "regular_price", "type": "FLOAT64", "mode": "REQUIRED", "description": "Recorded regular (non-promotional) shelf price in AUD at time of sale (separates lasting regular-price moves from temporary promotional depth)."},
+  {"name": "promo_type", "type": "STRING", "mode": "REQUIRED", "description": "Promotional mechanic active on this transaction: NONE, TPR_15 (15% off shelf tag), FEATURE_25 (25% off catalogue/endcap), or HALF_PRICE (50% off front-page feature)."}
+]

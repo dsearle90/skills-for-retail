@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="4-Altitude Composable Retail Skills Architecture">
+  <defs>
+    <style>
+      .h { font-family: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-weight: 700; }
+      .b { font-family: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-weight: 400; }
+      .m { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="340" rx="16" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5"/>
+
+  <!-- Tier Labels -->
+  <rect x="24" y="18" width="520" height="28" rx="8" fill="#E8F0FE"/>
+  <text x="284" y="37" text-anchor="middle" fill="#1967D2" font-size="13" class="m">TIER 1 · FOUNDATIONAL CAPABILITY SKILLS</text>
+
+  <rect x="576" y="18" width="520" height="28" rx="8" fill="#FCE8E6"/>
+  <text x="836" y="37" text-anchor="middle" fill="#C5221F" font-size="13" class="m">TIER 2 · COMPOSITE DECISION SKILLS</text>
+
+  <!-- Card 1: Altitude 1 -->
+  <g transform="translate(24, 62)">
+    <rect width="248" height="196" rx="14" fill="#FFFFFF" stroke="#4285F4" stroke-width="2"/>
+    <rect width="248" height="8" rx="4" fill="#4285F4"/>
+    <text x="16" y="34" fill="#1967D2" font-size="12" class="m">ALTITUDE 1 · CRAWL</text>
+    <text x="16" y="58" fill="#0F172A" font-size="17" class="h">Commercial Analytics</text>
+    <text x="16" y="78" fill="#475569" font-size="12" class="m">retail-commercial-analytics</text>
+    <text x="16" y="106" fill="#334155" font-size="13" class="b">• Zero-SQL BigQuery KPIs</text>
+    <text x="16" y="126" fill="#334155" font-size="13" class="b">• ROS, GM%, OOS &amp; GM$/cm</text>
+    <text x="16" y="146" fill="#334155" font-size="13" class="b">• Anti-double-count guards</text>
+    <rect x="16" y="162" width="216" height="22" rx="6" fill="#E8F0FE"/>
+    <text x="124" y="177" text-anchor="middle" fill="#1967D2" font-size="11" class="m">"What are my top &amp; worst SKUs?"</text>
+  </g>
+
+  <!-- Arrow 1->2 -->
+  <path d="M 276 160 L 292 160" stroke="#94A3B8" stroke-width="2.5" marker-end="none"/>
+  <polygon points="292,155 300,160 292,165" fill="#94A3B8"/>
+
+  <!-- Card 2: Altitude 2 -->
+  <g transform="translate(300, 62)">
+    <rect width="248" height="196" rx="14" fill="#FFFFFF" stroke="#34A853" stroke-width="2"/>
+    <rect width="248" height="8" rx="4" fill="#34A853"/>
+    <text x="16" y="34" fill="#137333" font-size="12" class="m">ALTITUDE 2 · WALK</text>
+    <text x="16" y="58" fill="#0F172A" font-size="17" class="h">Demand Forecasting</text>
+    <text x="16" y="78" fill="#475569" font-size="12" class="m">retail-demand-forecasting</text>
+    <text x="16" y="106" fill="#334155" font-size="13" class="b">• BigQuery AI.FORECAST</text>
+    <text x="16" y="126" fill="#334155" font-size="13" class="b">• TimesFM zero-shot 14d/28d</text>
+    <text x="16" y="146" fill="#334155" font-size="13" class="b">• Forecast &gt; SOH &amp; DOC risk</text>
+    <rect x="16" y="162" width="216" height="22" rx="6" fill="#E6F4EA"/>
+    <text x="124" y="177" text-anchor="middle" fill="#137333" font-size="11" class="m">"Where will we stock out?"</text>
+  </g>
+
+  <!-- Arrow 2->3 -->
+  <path d="M 552 160 L 568 160" stroke="#94A3B8" stroke-width="2.5"/>
+  <polygon points="568,155 576,160 568,165" fill="#94A3B8"/>
+
+  <!-- Card 3: Altitude 3 -->
+  <g transform="translate(576, 62)">
+    <rect width="248" height="196" rx="14" fill="#FFFFFF" stroke="#FBBC05" stroke-width="2"/>
+    <rect width="248" height="8" rx="4" fill="#FBBC05"/>
+    <text x="16" y="34" fill="#B06000" font-size="12" class="m">ALTITUDE 3 · RUN</text>
+    <text x="16" y="58" fill="#0F172A" font-size="17" class="h">NPD Swap Analyser</text>
+    <text x="16" y="78" fill="#475569" font-size="12" class="m">prospective-npd-analyser</text>
+    <text x="16" y="106" fill="#334155" font-size="13" class="b">• Local + overseas research</text>
+    <text x="16" y="126" fill="#334155" font-size="13" class="b">• Lookalike analog &amp; halo lift</text>
+    <text x="16" y="146" fill="#334155" font-size="13" class="b">• 1,000-trial Monte Carlo P&amp;L</text>
+    <rect x="16" y="162" width="216" height="22" rx="6" fill="#FEF7E0"/>
+    <text x="124" y="177" text-anchor="middle" fill="#B06000" font-size="11" class="m">"Swap Product A for B?"</text>
+  </g>
+
+  <!-- Arrow 3->4 -->
+  <path d="M 828 160 L 844 160" stroke="#94A3B8" stroke-width="2.5"/>
+  <polygon points="844,155 852,160 844,165" fill="#94A3B8"/>
+
+  <!-- Card 4: Altitude 4 -->
+  <g transform="translate(852, 62)">
+    <rect width="248" height="196" rx="14" fill="#FFFFFF" stroke="#EA4335" stroke-width="2"/>
+    <rect width="248" height="8" rx="4" fill="#EA4335"/>
+    <text x="16" y="34" fill="#C5221F" font-size="12" class="m">ALTITUDE 4 · SPRINT</text>
+    <text x="16" y="58" fill="#0F172A" font-size="17" class="h">Complete Range Review</text>
+    <text x="16" y="78" fill="#475569" font-size="12" class="m">range-review-skill</text>
+    <text x="16" y="106" fill="#334155" font-size="13" class="b">• 50-candidate portfolio solver</text>
+    <text x="16" y="126" fill="#334155" font-size="13" class="b">• Hübner-Schaal space elasticity</text>
+    <text x="16" y="146" fill="#334155" font-size="13" class="b">• Nested MNL &amp; hard shelf caps</text>
+    <rect x="16" y="162" width="216" height="22" rx="6" fill="#FCE8E6"/>
+    <text x="124" y="177" text-anchor="middle" fill="#C5221F" font-size="11" class="m">"Optimize my entire range"</text>
+  </g>
+
+  <!-- Foundation Bar -->
+  <rect x="24" y="276" width="1076" height="44" rx="10" fill="#0F172A"/>
+  <text x="562" y="303" text-anchor="middle" fill="#F8FAFC" font-size="13" class="m">
+    SCHEMA-ADAPTIVE DATA FOUNDATION · BigQuery · articles · stores · ranging · sales · commercial_plan (optional)
+  </text>
+</svg>

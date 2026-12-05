@@ -1,0 +1,12 @@
+[
+  {"name": "store_id", "type": "STRING", "mode": "REQUIRED", "description": "Store identifier joining to stores.store_id."},
+  {"name": "sku_nbr", "type": "STRING", "mode": "REQUIRED", "description": "SKU identifier joining to articles.sku_nbr."},
+  {"name": "ranging_status", "type": "STRING", "mode": "REQUIRED", "description": "Current ranging & stock status: RA (Ranged & Active/In-Stock), LOW (Ranged - Low Stock), OOS (Ranged - Out of Stock), NR (Not Ranged in store), D (Deleted/Discontinued)."},
+  {"name": "soh", "type": "INT64", "mode": "REQUIRED", "description": "Current Stock On Hand (units) as of snapshot_date."},
+  {"name": "current_facings", "type": "INT64", "mode": "REQUIRED", "description": "Current number of shelf facings allocated to this SKU in this store (0 if NR/D)."},
+  {"name": "on_order_qty", "type": "INT64", "mode": "REQUIRED", "description": "Open replenishment order quantity in transit (units)."},
+  {"name": "reorder_point", "type": "INT64", "mode": "REQUIRED", "description": "Store-SKU replenishment trigger threshold (units)."},
+  {"name": "lead_time_days", "type": "INT64", "mode": "REQUIRED", "description": "Supplier/DC replenishment lead time in days."},
+  {"name": "snapshot_date", "type": "DATE", "mode": "REQUIRED", "description": "Inventory snapshot date (2026-11-22)."},
+  {"name": "oos_days_13w", "type": "INT64", "mode": "REQUIRED", "description": "Number of days (0-91) this store-SKU was out of stock over the trailing 13 weeks (enables de-censored demand recovery without extrapolating from a single-day snapshot)."}
+]

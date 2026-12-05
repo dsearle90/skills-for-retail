@@ -1,0 +1,10 @@
+[
+  {"name": "plan_date", "type": "DATE", "mode": "REQUIRED", "description": "Future calendar date (28-day horizon following snapshot_date: 2026-11-23 to 2026-12-20)."},
+  {"name": "sku_nbr", "type": "STRING", "mode": "REQUIRED", "description": "ACTIVE SKU identifier joining to articles.sku_nbr."},
+  {"name": "region_cluster", "type": "STRING", "mode": "REQUIRED", "description": "Geographic trading cluster joining to stores.region_cluster (Metro, Suburban, Regional)."},
+  {"name": "regular_price", "type": "FLOAT64", "mode": "REQUIRED", "description": "Planned regular (non-promotional) shelf price in AUD."},
+  {"name": "planned_price", "type": "FLOAT64", "mode": "REQUIRED", "description": "Planned effective selling price in AUD after any scheduled promotional discount."},
+  {"name": "is_promo", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE if a promotional mechanic is scheduled for this SKU and cluster on plan_date."},
+  {"name": "promo_type", "type": "STRING", "mode": "REQUIRED", "description": "Scheduled promotional mechanic: NONE, TPR_15 (15% off), FEATURE_25 (25% off), or HALF_PRICE (50% off)."},
+  {"name": "promo_depth_pct", "type": "FLOAT64", "mode": "REQUIRED", "description": "Planned promotional discount depth as a fraction of regular_price (0.00, 0.15, 0.25, or 0.50)."}
+]
