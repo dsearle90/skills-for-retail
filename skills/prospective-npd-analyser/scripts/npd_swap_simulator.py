@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Schema-Adaptive Deterministic NPD Swap Simulator & Matched-Pair Trial Designer (Altitude 3).
 
-Key features (zero external dependencies — Python 3 stdlib + bq CLI):
+Key features (zero external dependencies — Python 3 stdlib; works with BigQuery MCP/connector `--data-dir`, `bq` CLI, or `google-cloud-bigquery` SDK):
   - Schema-extensible: auto-discovers optional columns via INFORMATION_SCHEMA.COLUMNS
     and supports --schema-map JSON overrides for custom retailer table/column names.
   - Partition-pruned BigQuery SQL (direct TIMESTAMP predicates on transaction_dt).
@@ -24,6 +24,10 @@ Key features (zero external dependencies — Python 3 stdlib + bq CLI):
 """
 
 import argparse
+import csv
+import datetime
+import decimal
+import io
 import json
 import math
 import os
@@ -31,6 +35,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 
 DEFAULT_TABLES = {
     "articles": "articles",
@@ -104,6 +109,29 @@ def load_schema_map(path):
     return tables, cols
 
 
+class BqUnavailableError(RuntimeError):
+    """Raised when neither local `bq` CLI nor authenticated `google-cloud-bigquery` SDK is available."""
+
+
+_AUTH_ERR_MARKERS = (
+    "reauthentication required",
+    "reauthentication failed",
+    "refreshing your current auth tokens",
+    "gcloud auth login",
+    "obtain new credentials",
+    "cannot prompt during non-interactive execution",
+    "could not find default credentials",
+    "default credentials were not found",
+    "no credentialed accounts",
+    "not currently have an active account",
+    "please run: gcloud auth",
+    "unable to find credentials",
+    "invalid_grant",
+    "token has been expired or revoked",
+    "unauthenticated",
+)
+
+
 def find_bq_binary():
     for cand in [
         shutil.which("bq"),
@@ -112,11 +140,44 @@ def find_bq_binary():
     ]:
         if cand and os.path.exists(cand):
             return cand
-    raise RuntimeError("Could not locate `bq` CLI")
+    return None
+
+
+def _run_bq_via_sdk(sql: str, project: str, location: str, max_rows: int = 5000):
+    try:
+        from google.cloud import bigquery  # type: ignore
+    except Exception as exc:
+        raise BqUnavailableError("Neither authenticated `bq` CLI nor `google-cloud-bigquery` Python SDK is available.") from exc
+
+    try:
+        client = bigquery.Client(project=project)
+        job = client.query(sql, location=location)
+        it = job.result(max_results=max_rows)
+    except Exception as exc:
+        msg = str(exc)
+        if any(m in msg.lower() for m in _AUTH_ERR_MARKERS):
+            raise BqUnavailableError(f"BigQuery Python SDK authentication unavailable: {msg}") from exc
+        raise RuntimeError(f"BigQuery SDK query failed: {msg}") from exc
+
+    rows = []
+    for row in it:
+        d = {}
+        for k, v in row.items():
+            if isinstance(v, decimal.Decimal):
+                d[k] = float(v)
+            elif isinstance(v, (datetime.date, datetime.datetime)):
+                d[k] = v.isoformat()
+            else:
+                d[k] = v
+        rows.append(d)
+    return rows
 
 
 def run_bq_query(sql: str, project: str, location: str, max_rows: int = 5000):
     bq_bin = find_bq_binary()
+    if not bq_bin:
+        return _run_bq_via_sdk(sql, project, location, max_rows=max_rows)
+
     cmd = [
         bq_bin,
         f"--project_id={project}",
@@ -127,28 +188,249 @@ def run_bq_query(sql: str, project: str, location: str, max_rows: int = 5000):
         f"--max_rows={max_rows}",
     ]
     env = os.environ.copy()
+    env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     if os.environ.get("BQ_DISABLE_CLIENT_CERT", "").lower() == "true":
         env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
-    proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False)
-    if proc.returncode != 0 and "cert_bytes" in (proc.stderr + proc.stdout):
-        env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
-        proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False)
+    try:
+        proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False, timeout=120)
+        if proc.returncode != 0 and "cert_bytes" in (proc.stderr + proc.stdout):
+            env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
+            proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False, timeout=120)
+    except subprocess.TimeoutExpired as exc:
+        raise BqUnavailableError("`bq` CLI timed out (likely waiting on authentication or network).") from exc
+
     if proc.returncode != 0:
-        raise RuntimeError(f"BigQuery query failed:\n{proc.stderr}\n{proc.stdout}")
+        combined = (proc.stderr + "\n" + proc.stdout).strip()
+        if any(m in combined.lower() for m in _AUTH_ERR_MARKERS):
+            return _run_bq_via_sdk(sql, project, location, max_rows=max_rows)
+        raise RuntimeError(f"BigQuery query failed:\n{combined}")
     out = proc.stdout.strip()
     return json.loads(out) if out else []
 
 
-def introspect_schema(project: str, dataset: str, location: str):
-    sql = f"""
-    SELECT table_name, column_name
-    FROM `{project}.{dataset}.INFORMATION_SCHEMA.COLUMNS`
-    """
-    rows = run_bq_query(sql, project, location, max_rows=5000)
+def _decode_bq_cell(cell, field):
+    if cell is None:
+        return None
+    val = cell.get("v") if isinstance(cell, dict) and "v" in cell else cell
+    if val is None:
+        return None
+    mode = str(field.get("mode", "")).upper()
+    ftype = str(field.get("type", "")).upper()
+    if mode == "REPEATED" and isinstance(val, list):
+        sub_field = dict(field)
+        sub_field["mode"] = "NULLABLE"
+        return [_decode_bq_cell(item, sub_field) for item in val]
+    if ftype in ("RECORD", "STRUCT") and isinstance(val, dict) and "f" in val:
+        sub_fields = field.get("fields", [])
+        return {
+            sf["name"]: _decode_bq_cell(sc, sf)
+            for sf, sc in zip(sub_fields, val.get("f", []))
+        }
+    return val
+
+
+def _extract_rows_from_obj(obj, inherited_fields=None):
+    """Parse flat JSON dicts, BigQuery REST schema/rows (f/v), MCP envelopes, NDJSON, or CSV into list[dict]."""
+    if obj is None:
+        return []
+    if isinstance(obj, str):
+        text = obj.strip()
+        if not text:
+            return []
+        try:
+            return _extract_rows_from_obj(json.loads(text), inherited_fields)
+        except json.JSONDecodeError:
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if lines and lines[0].startswith("{"):
+                out = []
+                for ln in lines:
+                    out.extend(_extract_rows_from_obj(json.loads(ln), inherited_fields))
+                return out
+            if lines and "," in lines[0]:
+                out = []
+                for row in csv.DictReader(io.StringIO(text)):
+                    out.append({k: (None if v in ("", "NULL", "null", "None") else v) for k, v in row.items()})
+                return out
+            raise ValueError(f"Unrecognized text format in BigQuery result file: {text[:120]!r}")
+
+    if isinstance(obj, list):
+        if not obj:
+            return []
+        if all(
+            isinstance(x, dict)
+            and any(k in x for k in ("rows", "schema", "content", "data", "results", "records"))
+            for x in obj
+        ):
+            out = []
+            fields = inherited_fields
+            for page in obj:
+                if isinstance(page.get("schema"), dict) and page["schema"].get("fields"):
+                    fields = page["schema"]["fields"]
+                out.extend(_extract_rows_from_obj(page, fields))
+            return out
+        if all(isinstance(x, dict) for x in obj):
+            if inherited_fields and all("f" in x and isinstance(x["f"], list) for x in obj):
+                return [
+                    {
+                        f["name"]: _decode_bq_cell(cell, f)
+                        for f, cell in zip(inherited_fields, row["f"])
+                    }
+                    for row in obj
+                ]
+            return obj
+        if inherited_fields and all(isinstance(x, list) for x in obj):
+            names = [f["name"] if isinstance(f, dict) else str(f) for f in inherited_fields]
+            return [dict(zip(names, row)) for row in obj]
+        return []
+
+    if isinstance(obj, dict):
+        if isinstance(obj.get("content"), list):
+            out = []
+            for block in obj["content"]:
+                if isinstance(block, dict):
+                    if "text" in block:
+                        out.extend(_extract_rows_from_obj(block["text"], inherited_fields))
+                    elif "json" in block:
+                        out.extend(_extract_rows_from_obj(block["json"], inherited_fields))
+                else:
+                    out.extend(_extract_rows_from_obj(block, inherited_fields))
+            return out
+
+        fields = inherited_fields
+        if isinstance(obj.get("schema"), dict) and obj["schema"].get("fields"):
+            fields = obj["schema"]["fields"]
+        elif isinstance(obj.get("columns"), list):
+            fields = [c if isinstance(c, dict) else {"name": str(c)} for c in obj["columns"]]
+        elif isinstance(obj.get("headers"), list):
+            fields = [{"name": str(c)} for c in obj["headers"]]
+
+        for key in ("rows", "data", "results", "records"):
+            if key in obj:
+                return _extract_rows_from_obj(obj[key], fields)
+        if "result" in obj:
+            return _extract_rows_from_obj(obj["result"], fields)
+        if any(k in obj for k in ("schema", "totalRows", "jobComplete", "jobReference")):
+            return []
+        return [obj]
+
+    return []
+
+
+def find_data_file(data_dir, name: str):
+    if not data_dir:
+        return None
+    for ext in (".json", ".jsonl", ".ndjson", ".csv"):
+        cand = os.path.join(data_dir, f"{name}{ext}")
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def load_table_rows(path: str):
+    with open(path, "r", encoding="utf-8") as f:
+        raw_text = f.read().strip()
+    if not raw_text:
+        return []
+    if path.lower().endswith(".csv"):
+        return [
+            {k: (None if v in ("", "NULL", "null", "None") else v) for k, v in row.items()}
+            for row in csv.DictReader(io.StringIO(raw_text))
+        ]
+    return _extract_rows_from_obj(raw_text)
+
+
+def emit_need_data(data_dir: str, stage: str, queries, reason=None):
+    """Write DECLARE-free SQL files and emit a structured NEED_DATA manifest for BigQuery MCP/connector execution."""
+    sql_dir = os.path.join(data_dir, "sql")
+    os.makedirs(sql_dir, exist_ok=True)
+    manifest_queries = []
+    for name, sql in queries:
+        clean_sql = sql.strip()
+        sql_path = os.path.join(sql_dir, f"{name}.sql")
+        with open(sql_path, "w", encoding="utf-8") as f:
+            f.write(clean_sql + "\n")
+        manifest_queries.append({
+            "name": name,
+            "sql_file": sql_path,
+            "save_result_to": os.path.join(data_dir, f"{name}.json"),
+            "sql": clean_sql,
+        })
+    payload = {
+        "status": "NEED_DATA",
+        "stage": stage,
+        "data_dir": data_dir,
+        "instructions": (
+            "Execute each read-only SQL query below via your BigQuery MCP/connector tool "
+            "(e.g. execute_sql_readonly — single-statement, DECLARE-free SQL), save each raw output "
+            "(flat JSON dicts, BigQuery REST schema/rows, JSONL, or CSV) to `save_result_to`, "
+            f"then re-run this script with `--data-dir {data_dir}`. "
+            "Do NOT write a custom `bq` CLI shim or wrap `remote_cli`."
+        ),
+        "queries": manifest_queries,
+    }
+    if reason:
+        payload["note"] = reason
+    print(json.dumps(payload, indent=2))
+    sys.exit(0)
+
+
+def parse_schema_rows(rows):
     schema = {}
     for r in rows:
         schema.setdefault(r["table_name"], set()).add(r["column_name"])
     return schema
+
+
+def build_schema_sql(project: str, dataset: str) -> str:
+    return (
+        f"SELECT table_name, column_name\n"
+        f"FROM `{project}.{dataset}.INFORMATION_SCHEMA.COLUMNS`"
+    )
+
+
+def build_date_bounds_sql(fq_sales: str, c) -> str:
+    return f"SELECT CAST(MAX(DATE({c['transaction_dt']})) AS STRING) AS end_date FROM {fq_sales}"
+
+
+def build_meta_sql(fq_articles: str, c, sku_a: str, sku_b: str) -> str:
+    return f"SELECT * FROM {fq_articles} WHERE {c['sku_nbr']} IN ('{sku_a}', '{sku_b}')"
+
+
+def normalize_article_meta(raw_row, c):
+    """Map raw article row (supporting custom --schema-map column names and missing optional columns)."""
+    def _g(canon, default):
+        val = raw_row.get(c[canon], raw_row.get(canon))
+        return default if val is None else val
+
+    return {
+        "sku_nbr": _g("sku_nbr", ""),
+        "sku_name": _g("sku_name", ""),
+        "category_id": _g("category_id", ""),
+        "category_name": _g("category_name", ""),
+        "subcategory_id": _g("subcategory_id", ""),
+        "subcategory_name": _g("subcategory_name", ""),
+        "segment_id": _g("segment_id", ""),
+        "segment_name": _g("segment_name", ""),
+        "brand_name": _g("brand_name", "Unknown"),
+        "is_private_label": _g("is_private_label", False),
+        "is_cold_chain": _g("is_cold_chain", False),
+        "price": _g("price", 0.0),
+        "unit_cost": _g("unit_cost", 0.0),
+        "gross_margin_pct": _g("gross_margin_pct", 0.35),
+        "sku_dim_x": _g("sku_dim_x", 10.0),
+        "sku_volume": _g("sku_volume", 500.0),
+        "default_facings": _g("default_facings", 2),
+        "case_pack_qty": _g("case_pack_qty", 12),
+        "supplier_id": _g("supplier_id", "SUP000"),
+        "supplier_name": _g("supplier_name", "Unknown"),
+        "shelf_life_days": raw_row.get(c["shelf_life_days"], raw_row.get("shelf_life_days")),
+        "vendor_funding_pct": _g("vendor_funding_pct", 0.0),
+    }
+
+
+def introspect_schema(project: str, dataset: str, location: str):
+    rows = run_bq_query(build_schema_sql(project, dataset), project, location, max_rows=5000)
+    return parse_schema_rows(rows)
 
 
 def sql_escape(val: str) -> str:
@@ -178,18 +460,13 @@ def deterministic_net_gm(
     return (gross_gm_b - cannib_gm + halo_gm_b) - (net_loss_gm_a + lost_halo_gm_a)
 
 
-def design_matched_pair_trial(
-    project, dataset, location, fq_sales, fq_stores, fq_articles, c,
-    category_id, end_date_str, has_store_type, has_region_cluster, n_pairs=15, seed=42
+def build_trial_stores_sql(
+    fq_sales, fq_stores, fq_articles, c, category_id, end_date_str, has_store_type, has_region_cluster
 ):
-    """Build a 1-to-1 matched-pair Test vs. Control store experiment for live A/B validation."""
-    if not (has_store_type or has_region_cluster):
-        return None
     st_type_col = f"st.{c['store_type']}" if has_store_type else "'ALL'"
     cl_col = f"st.{c['region_cluster']}" if has_region_cluster else "'ALL'"
     st_name_col = f"st.{c['store_name']}" if c.get("store_name") else f"st.{c['store_id']}"
-
-    sql = f"""
+    return f"""
     WITH weekly_store_cat AS (
       SELECT
         s.{c['store_id']} AS store_id,
@@ -215,7 +492,23 @@ def design_matched_pair_trial(
     GROUP BY 1, 2, 3, 4
     ORDER BY 3, 4, cat_rev_52w DESC
     """
-    rows = run_bq_query(sql, project, location, max_rows=500)
+
+
+def design_matched_pair_trial(
+    project, dataset, location, fq_sales, fq_stores, fq_articles, c,
+    category_id, end_date_str, has_store_type, has_region_cluster, n_pairs=15, seed=42,
+    preloaded_rows=None,
+):
+    """Build a 1-to-1 matched-pair Test vs. Control store experiment for live A/B validation."""
+    if not (has_store_type or has_region_cluster):
+        return None
+    if preloaded_rows is not None:
+        rows = preloaded_rows
+    else:
+        sql = build_trial_stores_sql(
+            fq_sales, fq_stores, fq_articles, c, category_id, end_date_str, has_store_type, has_region_cluster
+        )
+        rows = run_bq_query(sql, project, location, max_rows=500)
     if len(rows) < 6:
         return None
 
@@ -299,6 +592,8 @@ def main():
     parser.add_argument("--facings-b", type=int, default=None, help="Planned facings for B (defaults to A's avg facings)")
     parser.add_argument("--momentum-mult", type=float, default=1.08, help="External local+overseas market momentum multiplier (e.g. 0.90-1.22)")
     parser.add_argument("--llm-priors-json", default=None, help="Optional JSON of structured LLM semantic/merchant judgments per SKU (commercial_fit_mult, differentiation_score, protect_from_delist, reject_candidate, rationale)")
+    parser.add_argument("--data-dir", default=None, help="Offline MCP/connector mode: directory holding pre-fetched BigQuery result files. If files are missing, writes DECLARE-free SQL files and exits 0 with a NEED_DATA manifest.")
+    parser.add_argument("--emit-sql", action="store_true", help="Force-emit DECLARE-free SQL files for the current stage into --data-dir (or /tmp/npd_swap_data) without executing BigQuery.")
     parser.add_argument("--trial-pairs", type=int, default=15, help="Matched store pairs per arm for A/B trial design")
     parser.add_argument("--trials", type=int, default=1000, help="Monte Carlo trials")
     parser.add_argument("--seed", type=int, default=42)
@@ -312,7 +607,36 @@ def main():
         with open(args.llm_priors_json, "r", encoding="utf-8") as f:
             raw_p = json.load(f)
         llm_priors = raw_p.get("skus", raw_p) if isinstance(raw_p, dict) else {}
-    schema = introspect_schema(args.project, args.dataset, args.location)
+
+    fq_articles = f"`{args.project}.{args.dataset}.{tables['articles']}`"
+    fq_stores = f"`{args.project}.{args.dataset}.{tables['stores']}`"
+    fq_ranging = f"`{args.project}.{args.dataset}.{tables['ranging']}`"
+    fq_sales = f"`{args.project}.{args.dataset}.{tables['sales']}`"
+
+    sku_a = sql_escape(args.sku_a)
+    sku_b = sql_escape(args.sku_b)
+
+    data_dir = args.data_dir or ("/tmp/npd_swap_data" if args.emit_sql else None)
+    discovery_queries = [
+        ("schema", build_schema_sql(args.project, args.dataset)),
+        ("date_bounds", build_date_bounds_sql(fq_sales, c)),
+        ("meta", build_meta_sql(fq_articles, c, sku_a, sku_b)),
+    ]
+
+    if data_dir:
+        missing_disc = [(n, q) for n, q in discovery_queries if not find_data_file(data_dir, n)]
+        if missing_disc:
+            emit_need_data(data_dir, "discovery", missing_disc)
+        schema = parse_schema_rows(load_table_rows(find_data_file(data_dir, "schema")))
+        end_rows = load_table_rows(find_data_file(data_dir, "date_bounds"))
+        raw_meta_rows = load_table_rows(find_data_file(data_dir, "meta"))
+    else:
+        try:
+            schema = introspect_schema(args.project, args.dataset, args.location)
+            end_rows = run_bq_query(build_date_bounds_sql(fq_sales, c), args.project, args.location, max_rows=5)
+            raw_meta_rows = run_bq_query(build_meta_sql(fq_articles, c, sku_a, sku_b), args.project, args.location)
+        except BqUnavailableError as exc:
+            emit_need_data("/tmp/npd_swap_data", "discovery", discovery_queries, reason=str(exc))
 
     art_cols = schema.get(tables["articles"], set())
     store_cols = schema.get(tables["stores"], set())
@@ -342,54 +666,19 @@ def main():
     has_supplier = (c["supplier_id"] in art_cols) and (c["supplier_name"] in art_cols)
     has_brand = c["brand_name"] in art_cols
 
-    fq_articles = f"`{args.project}.{args.dataset}.{tables['articles']}`"
-    fq_stores = f"`{args.project}.{args.dataset}.{tables['stores']}`"
-    fq_ranging = f"`{args.project}.{args.dataset}.{tables['ranging']}`"
-    fq_sales = f"`{args.project}.{args.dataset}.{tables['sales']}`"
-
-    sku_a = sql_escape(args.sku_a)
-    sku_b = sql_escape(args.sku_b)
-
-    # Fetch max transaction date once for partition-pruned TIMESTAMP predicates
-    end_rows = run_bq_query(
-        f"SELECT CAST(MAX(DATE({c['transaction_dt']})) AS STRING) AS end_date FROM {fq_sales}",
-        args.project, args.location, max_rows=5,
-    )
-    end_date_str = end_rows[0]["end_date"]
+    if not end_rows or not end_rows[0].get("end_date"):
+        raise RuntimeError("No transaction rows found in sales table (missing end_date).")
+    end_date_str = str(end_rows[0]["end_date"])[:10]
     ts_filter_52w = (
         f"s.{c['transaction_dt']} >= TIMESTAMP(DATE_SUB(DATE('{end_date_str}'), INTERVAL 364 DAY)) "
         f"AND s.{c['transaction_dt']} < TIMESTAMP(DATE_ADD(DATE('{end_date_str}'), INTERVAL 1 DAY))"
     )
 
-    # 1. Fetch metadata for A and B
-    meta_sql = f"""
-    SELECT
-      {c['sku_nbr']} AS sku_nbr,
-      {c['sku_name']} AS sku_name,
-      {c['category_id']} AS category_id,
-      {c['category_name']} AS category_name,
-      {c['subcategory_id']} AS subcategory_id,
-      {c['subcategory_name']} AS subcategory_name,
-      {c['segment_id']} AS segment_id,
-      {c['segment_name']} AS segment_name,
-      {c['brand_name'] if has_brand else "'Unknown'"} AS brand_name,
-      {c['is_private_label'] if has_pl else "FALSE"} AS is_private_label,
-      {c['is_cold_chain'] if has_cold else "FALSE"} AS is_cold_chain,
-      {c['price']} AS price,
-      {c['unit_cost']} AS unit_cost,
-      {c['gross_margin_pct']} AS gross_margin_pct,
-      {c['sku_dim_x'] if has_dim_x else "10.0"} AS sku_dim_x,
-      {c['sku_volume'] if has_volume else "500.0"} AS sku_volume,
-      {c['default_facings'] if has_default_facings else "2"} AS default_facings,
-      {c['case_pack_qty'] if has_case_pack else "12"} AS case_pack_qty,
-      {c['supplier_id'] if has_supplier else "'SUP000'"} AS supplier_id,
-      {c['supplier_name'] if has_supplier else "'Unknown'"} AS supplier_name,
-      {c['shelf_life_days'] if has_shelf_life else "CAST(NULL AS INT64)"} AS shelf_life_days,
-      {c['vendor_funding_pct'] if has_vendor_funding else "0.0"} AS vendor_funding_pct
-    FROM {fq_articles}
-    WHERE {c['sku_nbr']} IN ('{sku_a}', '{sku_b}')
-    """
-    meta_rows = {r["sku_nbr"]: r for r in run_bq_query(meta_sql, args.project, args.location)}
+    meta_rows = {}
+    for raw_r in raw_meta_rows:
+        norm = normalize_article_meta(raw_r, c)
+        if norm["sku_nbr"]:
+            meta_rows[norm["sku_nbr"]] = norm
     if args.sku_a not in meta_rows:
         raise ValueError(f"Incumbent SKU '{args.sku_a}' not found in {tables['articles']}.")
     if args.sku_b not in meta_rows:
@@ -545,10 +834,9 @@ def main():
     CROSS JOIN cat_baseline cb
     CROSS JOIN seg_peers_a sp
     """
-    inc = run_bq_query(incumbent_sql, args.project, args.location)[0]
 
-    # 3. Fetch Top Basket Halo Co-Purchased Partner Categories
-    halo_partners = []
+    # 3. Build Top Basket Halo Co-Purchased Partner Categories SQL
+    halo_sql = None
     if has_basket:
         halo_sql = f"""
         WITH sales_52w AS (
@@ -585,10 +873,8 @@ def main():
         ORDER BY lift DESC, co_baskets DESC
         LIMIT 5
         """
-        halo_partners = run_bq_query(halo_sql, args.project, args.location)
 
-    # 4. Fetch Active Analog Candidates for Product B (including realized-to-list price ratio,
-    #    empirical units/basket, vendor funding ratio, and trip-mission stratified halo)
+    # 4. Build Active Analog Candidates SQL for Product B (auto-scales ranged_stores floor for any chain size)
     analogs_sql = f"""
     WITH
     {basket_size_cte}
@@ -661,10 +947,45 @@ def main():
     LEFT JOIN s52 ON a.{c['sku_nbr']} = s52.sku_nbr
     WHERE a.{c['category_id']} = '{sql_escape(art_b['category_id'])}'
       {active_filter}
-      AND r.ranged_stores >= 20
+      AND r.ranged_stores >= GREATEST(1, LEAST(20, CAST(FLOOR(0.25 * (SELECT MAX(ranged_stores) FROM ranging)) AS INT64)))
       AND a.{c['sku_nbr']} != '{sku_a}'
     """
-    analog_pool = run_bq_query(analogs_sql, args.project, args.location)
+
+    # 5. Build Matched-Pair Store Trial SQL (optional when store_type or region_cluster exists)
+    trial_sql = None
+    if has_store_type or has_region_cluster:
+        trial_sql = build_trial_stores_sql(
+            fq_sales, fq_stores, fq_articles, c, art_b["category_id"], end_date_str, has_store_type, has_region_cluster
+        )
+
+    # Execute or load Stage 2 queries together (all run in parallel in MCP mode)
+    trial_preloaded = None
+    if data_dir:
+        extract_queries = [("incumbent", incumbent_sql), ("analog_pool", analogs_sql)]
+        if halo_sql:
+            extract_queries.append(("halo_partners", halo_sql))
+        if trial_sql:
+            extract_queries.append(("trial_stores", trial_sql))
+        missing_ext = (
+            extract_queries if args.emit_sql
+            else [(n, q) for n, q in extract_queries if not find_data_file(data_dir, n)]
+        )
+        if missing_ext:
+            emit_need_data(data_dir, "extract", missing_ext)
+        inc_rows = load_table_rows(find_data_file(data_dir, "incumbent"))
+        if not inc_rows:
+            raise RuntimeError(f"Empty incumbent result for SKU '{args.sku_a}'.")
+        inc = inc_rows[0]
+        halo_partners = load_table_rows(find_data_file(data_dir, "halo_partners")) if halo_sql else []
+        analog_pool = load_table_rows(find_data_file(data_dir, "analog_pool"))
+        trial_preloaded = load_table_rows(find_data_file(data_dir, "trial_stores")) if trial_sql else None
+    else:
+        inc_rows = run_bq_query(incumbent_sql, args.project, args.location)
+        if not inc_rows:
+            raise RuntimeError(f"Empty incumbent result for SKU '{args.sku_a}'.")
+        inc = inc_rows[0]
+        halo_partners = run_bq_query(halo_sql, args.project, args.location) if halo_sql else []
+        analog_pool = run_bq_query(analogs_sql, args.project, args.location)
 
     price_b = float(art_b["price"])
     cost_b = float(art_b["unit_cost"])
@@ -694,7 +1015,7 @@ def main():
             sim += 0.15
         elif pl_i == pl_b:
             sim += 0.10
-        ranged_i = max(1, int(row["ranged_stores"]))
+        ranged_i = max(1, int(float(row["ranged_stores"] or 1)))
         units_i = float(row["units_52w"])
         rev_i = float(row["rev_52w"])
         gm_i = float(row["gm_52w"])
@@ -735,7 +1056,7 @@ def main():
     analog_units_per_basket = sum(x["similarity"] * x["units_per_basket"] for x in top_analogs) / max(w_sum, 1e-9)
     top3_sim = sum(x["similarity"] for x in top_analogs[:3]) / max(len(top_analogs[:3]), 1)
 
-    ranged_a = max(1, int(inc["ranged_stores"] or 80))
+    ranged_a = max(1, int(float(inc["ranged_stores"] or 80)))
     facings_a = float(inc["avg_facings"] or float(art_a["default_facings"]))
     facings_b = float(args.facings_b) if args.facings_b is not None else facings_a
 
@@ -752,8 +1073,8 @@ def main():
     promo_share_a = float(inc["promo_share"] or 0.0)
     ros_a = units_a_52w / (ranged_a * 52.0)
     baskets_a = float(inc["baskets_52w"]) * oos_recovery_a
-    unique_mem_a = int(inc["unique_members"])
-    repeat_mem_a = int(inc["repeat_members"])
+    unique_mem_a = int(float(inc.get("unique_members") or 0))
+    repeat_mem_a = int(float(inc.get("repeat_members") or 0))
     repeat_rate_a = repeat_mem_a / unique_mem_a if unique_mem_a > 0 else 0.15
 
     other_bask_a = float(inc["avg_other_basket_with_a"])
@@ -761,7 +1082,7 @@ def main():
     cat_gm_pct = float(inc["cat_avg_gm_pct"] or 0.35)
     peer_a_gm_pct = float(inc.get("peer_a_gm_pct") or cat_gm_pct)
     peer_a_vf_rev_ratio = float(inc.get("peer_a_vf_rev_ratio") or 0.0)
-    seg_peer_count_a = max(1, int(inc.get("seg_peer_count_a") or 10))
+    seg_peer_count_a = max(1, int(float(inc.get("seg_peer_count_a") or 10)))
 
     halo_prem_a = max(0.0, float(inc["stratified_halo_prem_a"])) if has_basket else 0.0
     halo_prem_b = analog_halo_prem if has_basket else 0.0
@@ -927,7 +1248,7 @@ def main():
     cold_blocker = (not cold_a) and cold_b
     base_store_wk_units_b = pct(units_b_trials, 50) / max(ranged_a * 52.0, 1e-6)
     case_turn_wks_b = float(art_b["case_pack_qty"]) / max(base_store_wk_units_b, 0.01)
-    shelf_life_b = int(art_b["shelf_life_days"]) if art_b.get("shelf_life_days") is not None else None
+    shelf_life_b = int(float(art_b["shelf_life_days"])) if art_b.get("shelf_life_days") is not None else None
     shrink_risk_b = (shelf_life_b is not None) and ((case_turn_wks_b * 7.0) > shelf_life_b)
 
     vf_a = float(art_a.get("vendor_funding_pct") or 0.0)
@@ -958,7 +1279,7 @@ def main():
     trial_design = design_matched_pair_trial(
         args.project, args.dataset, args.location, fq_sales, fq_stores, fq_articles, c,
         art_b["category_id"], end_date_str, has_store_type, has_region_cluster,
-        n_pairs=args.trial_pairs, seed=args.seed,
+        n_pairs=args.trial_pairs, seed=args.seed, preloaded_rows=trial_preloaded,
     )
 
     gm_per_cm_wk_a = gm_a_52w / max(ranged_a * width_a * 52.0, 1e-6)
@@ -981,9 +1302,9 @@ def main():
             f"and at least ~{bt_pct}% of Product A's shoppers pick another item on our shelf instead of walking out."
         ),
         "operational_watchout": (
-            f"12-pack chilled cartons will expire before selling through in average stores "
+            f"{int(float(art_b['case_pack_qty']))}-pack chilled cartons will expire before selling through in average stores "
             f"(~{case_turn_wks_b:.0f} weeks per carton vs. {shelf_life_b // 7} weeks shelf life) — "
-            f"ask {art_b['supplier_name']} for a 6-pack shipper or trial in high-volume Metro/Hypermarket stores first."
+            f"ask {art_b['supplier_name']} for a smaller shipper or trial in high-volume Metro/Hypermarket stores first."
             if shrink_risk_b
             else ("Needs chilled cabinet space (Product A is ambient)." if cold_blocker else "Fits existing shelf width and cold-chain footprint cleanly.")
         ),
@@ -1059,7 +1380,7 @@ def main():
                 "supplier_name": art_b["supplier_name"],
                 "planned_facings": round(facings_b, 2),
                 "linear_width_cm": width_b,
-                "case_pack_qty": int(art_b["case_pack_qty"]),
+                "case_pack_qty": int(float(art_b["case_pack_qty"] or 12)),
                 "shelf_life_days": shelf_life_b,
                 "est_case_turn_weeks": round(case_turn_wks_b, 1),
                 "est_gm_per_cm_per_wk_aud": round(gm_per_cm_wk_b, 4),

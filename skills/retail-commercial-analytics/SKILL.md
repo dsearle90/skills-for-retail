@@ -15,7 +15,7 @@ description: >-
 metadata:
   display_name: Retail Commercial Analytics
   display_description: Query live retail sales, margins, ROS, promo lift, and ranging status across any BigQuery retail schema.
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # Retail Commercial Analytics (Altitude 1)
@@ -29,37 +29,34 @@ This skill grounds AI retail assistants in canonical merchandising semantics ove
 | [Schema & KPI Contract](references/schema_and_kpis.md) | Before writing SQL against any retail dataset, mapping a custom retailer schema via `INFORMATION_SCHEMA`, or computing ROS, margin, promo lift, space productivity, or OOS rates |
 | [Commercial SQL Playbook](references/sql_playbook.md) | When running schema discovery or standard Altitude 1 buyer queries (category scorecard, top sellers, slow movers, state/format splits, SKU-fixed-effect promo lift, store-cluster affinity index) |
 
+## BigQuery Execution Mode (Zero Shims, Zero `DECLARE`)
+
+- **Never use `DECLARE` scripting statements.** Read-only BigQuery MCP/connector tools (`execute_sql_readonly`) reject multi-statement scripts. Always write a **single read-only `SELECT`** using `WITH anchor AS (SELECT MAX(DATE(transaction_dt)) AS end_date FROM ...)` (or substitute a literal `DATE 'YYYY-MM-DD'` if the table enforces `require_partition_filter`).
+- **Use your native BigQuery tool directly** (`execute_sql_readonly`, BigQuery Connector, or `bq`). Never build custom `bq` CLI shims or wrap `remote_cli`.
+
 ## Schema Extensibility (Adapting to Any Retailer's BigQuery Warehouse)
 
-Never assume a retailer uses the exact sandbox table or column names. Before writing queries on an unfamiliar dataset:
-
-1. **Discover the live schema first** via `INFORMATION_SCHEMA.COLUMNS` (see Query 0 in [references/sql_playbook.md](references/sql_playbook.md)).
-2. **Map the retailer's physical tables & columns** to the canonical semantic entities in [references/schema_and_kpis.md](references/schema_and_kpis.md):
+1. **Discover the live schema first** via `INFORMATION_SCHEMA.COLUMNS` (Query 0 in [references/sql_playbook.md](references/sql_playbook.md)).
+2. **Map physical tables & columns** to the canonical contract in [references/schema_and_kpis.md](references/schema_and_kpis.md):
    - **Core (Required):** Product master (`articles`), Store master (`stores`), Inventory/Ranging (`store_stock_ranging_current`), and POS transactions (`sales`).
-   - **Optional Enrichments (Graceful Degradation):** Future price/promo calendar (`commercial_plan`), `regular_price`, `promo_type`, `oos_days_13w`, `shelf_life_days`, `vendor_funding_pct`, `loyalty_member_id`, `basket_key`.
-3. **Degrade gracefully when optional columns are absent:** Never fail or fabricate values if a retailer lacks `commercial_plan`, `regular_price`, `vendor_funding_pct`, or `oos_days_13w` — skip that enrichment and state clearly which capability was omitted.
-4. For the bundled Python scripts in Altitudes 2–4, pass a custom JSON mapping file (`--schema-map path/to/schema_map.json`) when table or column names differ from the default canonical contract.
+   - **Optional Enrichments (Graceful Degradation):** `commercial_plan`, `regular_price`, `promo_type`, `oos_days_13w`, `shelf_life_days`, `vendor_funding_pct`, `loyalty_member_id`, `basket_key`.
+3. **Degrade gracefully when optional columns are absent:** Never fail or fabricate values — skip unavailable enrichments and note what was omitted in the appendix.
 
-## Mandatory Commercial Guardrails (Anti-Hallucination & SQL Safety)
+## Mandatory Commercial Guardrails
 
-1. **NEVER `SUM(transaction_total)` across item rows in `sales`.** `transaction_total` is duplicated on every line item sharing a `basket_key`.
-   - For **item/SKU/category revenue**, ALWAYS sum line-item sales (`sku_subtotal`).
-   - For **total basket revenue or Average Basket Value (ABV)**, deduplicate by `basket_key` first (or compute `SUM(sku_subtotal) / COUNT(DISTINCT basket_key)`).
-2. **Always filter `article_status = 'ACTIVE'`** (if a status column exists) when reporting current ranged portfolio metrics. Exclude `CANDIDATE_NPD` rows unless the buyer explicitly asks about prospective new products.
-3. **Never confuse Ranged vs. All Stores in Rate of Sale (ROS).** ROS must divide weekly units sold by **active ranged stores** (`ranging_status IN ('RA', 'LOW', 'OOS')`), NOT total chain store count, otherwise small-format or regional items appear artificially weak.
-4. **Separate In-Stock (`RA`), Low Stock (`LOW`), Out of Stock (`OOS`), Not Ranged (`NR`), and Deleted (`D`).** Never count `NR` or `D` stores (`soh = 0`) as stockouts (`OOS`).
-5. **Anchor relative time windows to `MAX(DATE(transaction_dt))`** (not `CURRENT_DATE()`) so historical snapshots and demos produce reproducible windows (L4W = 28d, L13W = 91d, MAT = 364d).
-6. **Partition pruning:** On large partitioned POS tables, bind `end_date` via `DECLARE` (or a literal date) and filter directly on the partition column (`s.transaction_dt >= TIMESTAMP(...)`) so BigQuery performs static partition pruning.
-7. **Separate regular price from promotional depth — and control for SKU mix:** When `regular_price` and `promo_type` are present, report regular-price vs. promotional volume separately and compute promotional lift on a **within-SKU daily velocity basis** (never pooled category `AVG(units_per_basket)`, which misses basket traffic lift and suffers from fast-mover selection bias).
-8. **Respect store-cluster heterogeneity:** Never assume national averages reflect local store formats or demographic clusters; check cluster/format affinity indices before making chain-wide cuts.
+1. **NEVER `SUM(transaction_total)` across item rows in `sales`.** Sum line-item `sku_subtotal` for SKU/category revenue; deduplicate `basket_key` (or use `SUM(sku_subtotal) / COUNT(DISTINCT basket_key)`) for basket totals / ABV.
+2. **Filter `article_status = 'ACTIVE'`** (when present) for current ranged metrics; exclude `CANDIDATE_NPD` unless explicitly asked.
+3. **Divide ROS by active ranged stores only** (`ranging_status IN ('RA', 'LOW', 'OOS')`), never total chain stores.
+4. **Never count `NR` or `D` stores (`soh = 0`) as stockouts (`OOS`).**
+5. **Anchor relative windows to `MAX(DATE(transaction_dt))`** (not `CURRENT_DATE()`): L4W = 28d, L13W = 91d, MAT = 364d.
+6. **Compute promo lift on a within-SKU daily velocity basis** when `regular_price`/`promo_type` exist (never pooled category averages).
+7. **Do not hardcode store-count minimums** (e.g., `ranged_stores >= 50` returns zero rows on smaller chains) — default to `ranged_stores >= 1` unless the buyer specifies a distribution floor.
 
-## Standard Buyer Workflow
+## Mandatory Output Structure (3-Part Progressive Disclosure, Brevity & Charts)
 
-1. **Discover & Clarify Grain/Window:** Confirm the dataset schema (if new), hierarchy grain (`category`, `subcategory`, `segment`, `brand`, or `sku`), geographic/format cut (`state`, `store_type`, `region_cluster`), and time window (default: L13W anchored to `MAX(DATE(transaction_dt))`).
-2. **Execute Grounded BigQuery SQL:** Use [references/schema_and_kpis.md](references/schema_and_kpis.md) and [references/sql_playbook.md](references/sql_playbook.md). Never estimate sales or margin figures from memory.
-3. **Present a Simple Buyer Answer First (Zero Data-Science Jargon):**
-   - Lead with a 2–3 sentence commercial takeaway in plain buyer language (dollars, margin %, units/store/week, and what to do next).
-   - Translate technical SQL metrics into natural merchandising English:
-     - `demand_affinity_index = 142.1` → *"Metro Express sells **42% more** Better-For-You Snacks than our chain average."*
-     - `within_sku_velocity_lift_x = 1.72` & `-22.6% GM` → *"Half-price promos lift daily sales **1.7×**, but lose **23% margin** before supplier funding."*
-   - Keep tables crisp (max 6–7 columns, top 10–15 rows) and call out **one clear next action** (e.g., high-velocity SKUs running low before a promo → `retail-demand-forecasting`; slow movers hogging 2+ facings → `prospective-npd-analyser` or `range-review-skill`).
+- **Brevity is key.** No walls of text, no SQL/tool narration, no filler, and never repeat Part 1 inside Part 2 or Part 3. Translate technical KPIs into plain buyer English (e.g., `demand_affinity_index = 142.1` → *"Metro Express sells **42% more** BFY Snacks than chain average"*).
+- **Charts policy:** **Do NOT render charts, plots, or visual widgets unless the user explicitly asks for a chart** (or a visual is strictly unavoidable). Default to crisp text and compact tables.
+- **Always split your response into exactly 3 parts** (leave a blank line right after `</summary>` so Markdown tables/lists render properly):
+  1. **Part 1 — Succinct Answer (Always Visible):** 2–3 sentence commercial takeaway + at most **one** compact summary table (≤6 columns, top 10 rows max) + 1 clear next action.
+  2. **Part 2 — `<details><summary><b>Go Deeper</b></summary>` (Collapsed by default):** Concise in-depth reasoning (~10–15 lines max) — key category/format drivers, promo/margin trade-offs, and notable outliers or follow-up hooks (e.g., hand off low-cover heroes to `retail-demand-forecasting` or slow movers to `prospective-npd-analyser` / `range-review-skill`).
+  3. **Part 3 — `<details><summary><b>Deep Dive & Appendix</b></summary>` (Collapsed by default):** Extended breakdown tables (if >10 rows or multiple cuts), KPI definitions/guardrails applied, and detected schema capabilities.

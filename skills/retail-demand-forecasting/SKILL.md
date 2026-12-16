@@ -17,64 +17,55 @@ description: >-
 metadata:
   display_name: Retail Demand Forecasting (TimesFM)
   display_description: Grain-aware, baseline-decomposed BigQuery TimesFM demand forecasting and multi-origin backtested stockout triage.
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # Retail Demand Forecasting & Stockout Risk (Altitude 2)
 
-This skill runs time-series demand forecasting natively inside BigQuery using Google's **TimesFM foundation model (`AI.FORECAST`)** paired with **empirical baseline-lift decomposition** (de-promoting historical sales before forecasting, then layering in scheduled `commercial_plan` promo depths, regular-price shifts, and post-promotion pantry-loading troughs) and joins forecasted demand against `store_stock_ranging_current` at the decision grain (`sku`, `cluster`, or `store`).
+This skill runs time-series demand forecasting natively inside BigQuery using **TimesFM (`AI.FORECAST`)** paired with **empirical baseline-lift decomposition** (de-promoting historical sales before forecasting, then layering in scheduled `commercial_plan` promo depths, regular-price shifts, and post-promo pantry-loading troughs) joined against `store_stock_ranging_current` at `sku`, `cluster`, or `store` grain.
 
 ## Bundled Resources
 
 | Resource | Purpose |
 | :--- | :--- |
-| [TimesFM BigQuery SQL Patterns](references/timesfm_bq_patterns.md) | Partition-pruned SQL patterns for de-promoted baseline `AI.FORECAST`, empirical promo-depth elasticity, autocorrelation-adjusted P10/P90 bounds, and multi-origin rolling backtesting |
-| [run_stockout_forecast.py](scripts/run_stockout_forecast.py) | Schema-adaptive Python script (`INFORMATION_SCHEMA` auto-discovery + `--schema-map`) that runs live baseline-decomposed `AI.FORECAST`, prices stockout risk at planned selling price, or runs a 5-model multi-origin `--backtest` |
+| [TimesFM BigQuery SQL Patterns](references/timesfm_bq_patterns.md) | Single-statement, `DECLARE`-free SQL patterns for de-promoted baseline `AI.FORECAST`, empirical promo-depth elasticity, autocorrelation-adjusted P10/P90 bounds, and multi-origin rolling backtesting |
+| [run_stockout_forecast.py](scripts/run_stockout_forecast.py) | Schema-adaptive Python script supporting **BigQuery MCP/connector `--data-dir` mode** (zero `bq` CLI needed), `bq` CLI, or `google-cloud-bigquery` SDK for live baseline-decomposed `AI.FORECAST` or 5-model `--backtest` |
 
-## Core Principles (Grain, Decomposition & Honest Verification)
+## BigQuery Execution Mode (Check First — Zero Shims, Zero `DECLARE`)
 
-1. **Match Forecast Grain to the Commercial Decision:**
-   - **National replenishment / supplier funding:** `--grain sku` (fast overview, but warn that national `SUM(soh)` can mask local store stockouts).
-   - **Regional / promo allocation (recommended default when `region_cluster` exists):** `--grain cluster` (`sku × region_cluster`).
-   - **Store-level ordering (for specific flagged SKUs or subcategories):** `--grain store` (`sku × store_id`) — eliminates pooling bias where overstocked regional stores hide out-of-stock metro stores.
-2. **De-Promote Before Forecasting, Then Condition on Continuous Promo Depth:**
-   - Feeding raw promo-spiked POS directly into univariate `AI.FORECAST` and then multiplying by promo lift **double-counts** historical promotions and misreads post-promo troughs.
-   - `run_stockout_forecast.py` estimates per-category diminishing-returns promo-depth response ($L_c(d) = 1 + \alpha_c \cdot d^{0.75}$ with Empirical-Bayes shrinkage toward a domain prior), regular-price elasticity, and post-deep-promo pantry-loading troughs directly from historical `sales`—generalizing cleanly to *any* discount depth or retailer promo label.
-   - It de-promotes historical daily units before calling `AI.FORECAST`, then applies future `commercial_plan` lift, regular-price changes, and carryover troughs. If `commercial_plan` is absent, it degrades cleanly to a univariate baseline.
-3. **Benchmark Across Multiple Rolling Origins, Velocity Tiers & Asymmetric Planning Cost:**
-   - Use `--backtest` (default `--origins 4`) to evaluate **5 models** at the chosen `--grain` stratified by **Fast Movers** vs. **Mid/Slow Movers**:
-     1. Seasonal Naive (4-week same-weekday average)
-     2. Univariate TimesFM (raw `AI.FORECAST`)
-     3. De-Promoted TimesFM + Empirical Plan
-     4. Plan-Aware Tabular Baseline (day-of-week × trend × empirical plan)
-     5. Equal-Weight Ensemble (De-Promoted TimesFM+Plan & Plan-Aware Tabular)
-   - Compare both **WAPE** and **Asymmetric Planning Cost** (lost gross margin on understock vs. holding/perishable spoilage cost on overstock).
+- **Never write a custom `bq` CLI shim, wrap `remote_cli`, or use `DECLARE` statements.**
+- **In BigQuery MCP / Gemini Enterprise sandboxes** (where BigQuery runs via `execute_sql_readonly` and `bq` CLI isn't installed or authenticated), use `--data-dir`:
+  1. Run `python3 scripts/run_stockout_forecast.py --project <PROJECT> --dataset <DATASET> --grain cluster --horizon 14 --top-skus 15 --data-dir /tmp/retail_forecast_data`.
+  2. When the script outputs `{"status": "NEED_DATA", ...}`, execute each emitted single-statement SQL query directly via `execute_sql_readonly` (in parallel) and save each raw result (flat JSON dicts, BigQuery REST `schema`/`rows`, JSONL, or CSV) to its `save_result_to` path.
+  3. Re-run the exact same command (Stage 1 discovery → Stage 2 extract → Stage 3 formatted output).
+- **In local CLI/ADK environments** with authenticated `bq` CLI or `google-cloud-bigquery`, omit `--data-dir` to run directly (if neither is authenticated, the script automatically emits `NEED_DATA` without crashing).
 
-## Forecasting Workflow
+## Core Principles & Workflow
 
-1. **Discover Schema & Scope:**
-   - Pass `--schema-map path/to/schema_map.json` when table or column names differ from the canonical contract.
-   - Choose `--grain` (`sku`, `cluster`, or `store`), `--horizon` (`14` default; `28` for long-lead/seasonal reviews), and optional `--category`, `--subcategory`, or `--sku` filters.
-2. **Execute Forecast & Stockout Triage:**
-   ```bash
-   # Cluster-grain baseline-decomposed 14-day stockout triage
-   python3 scripts/run_stockout_forecast.py --grain cluster --horizon 14 --top-skus 15
-
-   # Multi-origin, velocity-stratified 5-model backtest at cluster grain
-   python3 scripts/run_stockout_forecast.py --grain cluster --horizon 14 --origins 4 --top-skus 20 --backtest
-   ```
+1. **Match Forecast Grain to the Decision:**
+   - `--grain cluster` *(default when `region_cluster` exists)*: regional/promo allocation.
+   - `--grain sku`: quick national overview (note national `SUM(soh)` can mask local store stockouts).
+   - `--grain store`: store-level ordering for specific flagged SKUs (`--sku`).
+2. **De-Promote Before Forecasting, Then Condition on Promo Plan:**
+   - `run_stockout_forecast.py` estimates per-category promo-depth response ($L_c(d) = 1 + \alpha_c d^{0.75}$ with Empirical-Bayes shrinkage), regular-price elasticity, and post-deep-promo troughs directly from `sales`, de-promotes historical units before `AI.FORECAST`, then applies `commercial_plan` lift (degrading cleanly to univariate baseline if `commercial_plan` is absent).
 3. **Evaluate Dual Shortfall & Lead-Time Urgency:**
-   - **Immediate Shelf Risk (`Gross Shortfall`):** `plan_forecast_units - soh`
-   - **Net Pipeline Risk (`Net Shortfall`):** `plan_forecast_units - (soh + on_order_qty)`
-   - **Lead-Time Urgency:** Compare `days_of_cover = soh / (plan_forecast_units / horizon)` vs. `avg_lead_time_days`. Flag **`CRITICAL`** when `days_of_cover < lead_time_days`, and highlight **`UPCOMING PROMO`** when scheduled promotions drive surge demand.
-4. **Present a Simple Buyer Action List First (Hide the Statistical Machinery Until Asked):**
-   - Lead with a 2–3 sentence plain-English callout: which items will run out before the next delivery, whether an upcoming promo is driving the spike, total sales/profit at risk (valued at planned selling price), and which suppliers to call today.
-   - Show the concise 7-column buyer table (`Product | Area | On Hand | Forecasted Demand | Days Left | Order Now (Cartons) | Action`).
-   - Keep technical metrics (Empirical-Bayes alpha, P10–P90 intervals, WAPE, and 5-model rolling backtest tables) in a short **"Model Confidence Appendix"** only when the user asks how the forecast was built or verified.
-   - Export `--format json` to feed forward demand directly into Altitude 4 (`range_optimizer.py --forecast-json`).
+   - **Immediate Shelf Risk:** `plan_forecast_units - soh` · **Net Pipeline Risk:** `plan_forecast_units - (soh + on_order_qty)`.
+   - Flag **`CRITICAL`** when `days_of_cover < lead_time_days`; highlight **`UPCOMING PROMO`** when scheduled promos drive surge demand.
+4. **Optional Backtest & Handoff:**
+   - Pass `--backtest --origins 4` only when the buyer asks to benchmark accuracy (evaluates 5 models on WAPE + asymmetric planning cost).
+   - Pass `--format json` to feed forward demand directly into Altitude 4 (`range_optimizer.py --forecast-json`).
+
+## Mandatory Output Structure (3-Part Progressive Disclosure, Brevity & Charts)
+
+- **Brevity is key.** Never write walls of text, tool/SQL narration, or repeat Part 1 inside Part 2 or Part 3. Hide statistical machinery (Empirical-Bayes $\alpha$, P10–P90 formulas, WAPE) out of Part 1.
+- **Charts policy:** **Do NOT render charts, plots, or visual widgets unless the user explicitly asks for a chart** (or a visual is strictly unavoidable).
+- **Always split your response into exactly 3 parts** (leave a blank line right after `</summary>` so Markdown tables/lists render properly):
+  1. **Part 1 — Succinct Answer (Always Visible):** 2–3 sentence plain-English callout (urgent items running dry before delivery, upcoming promo trigger, total sales & profit at risk) + compact top-risk action table (`Product | Area | On Hand | Forecast | Days Left | Order Now | Action`, capped to top 8–10 urgent rows).
+  2. **Part 2 — `<details><summary><b>Go Deeper</b></summary>` (Collapsed by default):** Concise operational breakdown (~10–15 lines max) — promo-driven surge vs. baseline velocity, PO pipeline coverage vs. lead-time gaps, remaining watch-list items (if >10 rows), and prioritized supplier call list.
+  3. **Part 3 — `<details><summary><b>Deep Dive & Appendix</b></summary>` (Collapsed by default):** Full 14-column technical table (`--detailed` P10–P90 bounds, clean baseline vs. plan-adjusted demand, learned category elasticity), 5-model rolling backtest table (if run), and detected schema capabilities.
 
 ## Guardrails
 
-- **Zero Fabricated Forecasts:** Never estimate demand in prose. Always cite forecast grain, horizon, decomposition status, and autocorrelation-adjusted P10–P90 bounds.
-- **Separate `OOS`/`LOW` from `NR`/`D`:** Only aggregate `soh` and `on_order_qty` across ranged stores (`ranging_status IN ('RA', 'LOW', 'OOS')`).
-- **Cold-Start Boundary:** `AI.FORECAST` requires POS history. For `CANDIDATE_NPD` items with zero sales history, hand off to `prospective-npd-analyser`.
+- **Zero Fabricated Forecasts:** Never estimate demand in prose. Always cite forecast grain, horizon, and whether `commercial_plan` was applied.
+- **Ranged Stores Only:** Aggregate `soh` and `on_order_qty` only across `ranging_status IN ('RA', 'LOW', 'OOS')`.
+- **Cold-Start Boundary:** For `CANDIDATE_NPD` items with zero sales history, hand off to `prospective-npd-analyser`.

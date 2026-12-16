@@ -1,18 +1,21 @@
 # BigQuery AI.FORECAST (TimesFM) Patterns for Retail
 
-Replace `<YOUR_PROJECT_ID>.retail_range_review` with the retailer's configured project/dataset (and substitute any mapped table/column names).
+Replace `<YOUR_PROJECT_ID>.<YOUR_DATASET>` with the retailer's configured project/dataset (and substitute any mapped table/column names).
+
+> **Read-Only MCP / Connector Rule:** Never use `DECLARE` scripting statements — read-only BigQuery MCP tools (`execute_sql_readonly`) reject multi-statement scripts. The SQL below is a pure single-statement `SELECT` using an `anchor` CTE (or use `scripts/run_stockout_forecast.py --data-dir /tmp/retail_forecast_data` to emit exact literal-date, schema-adapted SQL automatically).
 
 ## 1. Cluster-Grain De-Promoted Baseline + Empirical Plan Overlay
 
 Forecasting at `sku_nbr × region_cluster` avoids pooling Metro stockouts with Regional overstock. De-promoting historical daily units before calling `AI.FORECAST` prevents double-counting historical promotions, while parameterizing promotional lift over continuous `promo_depth_pct` ($L_c(d) = 1 + \alpha_c \cdot d^{0.75}$ with Empirical-Bayes shrinkage) generalizes to any discount depth or retailer promo naming.
 
 ```sql
-DECLARE end_date DATE DEFAULT (
-  SELECT MAX(DATE(transaction_dt)) FROM `<YOUR_PROJECT_ID>.retail_range_review.sales`
-);
-DECLARE start_date DATE DEFAULT DATE_SUB(end_date, INTERVAL 180 DAY);
-
-WITH elast_daily AS (
+WITH anchor AS (
+  SELECT
+    MAX(DATE(transaction_dt)) AS end_date,
+    DATE_SUB(MAX(DATE(transaction_dt)), INTERVAL 180 DAY) AS start_date
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`
+),
+elast_daily AS (
   SELECT
     a.category_name,
     s.sku_nbr,
@@ -20,11 +23,11 @@ WITH elast_daily AS (
     DATE(s.transaction_dt) AS sales_date,
     SUM(s.sku_units_sold) AS daily_units,
     AVG(GREATEST(0.0, LEAST(0.75, SAFE_DIVIDE(COALESCE(s.regular_price, a.price) - s.sku_price, NULLIF(COALESCE(s.regular_price, a.price), 0))))) AS avg_depth
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.stores` st USING (store_id)
-  WHERE s.transaction_dt >= TIMESTAMP(start_date)
-    AND s.transaction_dt < TIMESTAMP(DATE_ADD(end_date, INTERVAL 1 DAY))
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.stores` st USING (store_id)
+  WHERE s.transaction_dt >= TIMESTAMP((SELECT start_date FROM anchor))
+    AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
   GROUP BY 1, 2, 3, 4
 ),
 sku_base AS (
@@ -47,10 +50,10 @@ cat_elasticity AS (
 ),
 top_skus AS (
   SELECT s.sku_nbr
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
-  WHERE s.transaction_dt >= TIMESTAMP(start_date)
-    AND s.transaction_dt < TIMESTAMP(DATE_ADD(end_date, INTERVAL 1 DAY))
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
+  WHERE s.transaction_dt >= TIMESTAMP((SELECT start_date FROM anchor))
+    AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
     AND a.article_status = 'ACTIVE'
   GROUP BY s.sku_nbr
   ORDER BY SUM(s.sku_units_sold) DESC
@@ -58,9 +61,10 @@ top_skus AS (
 ),
 calendar_grid AS (
   SELECT DISTINCT r.sku_nbr, st.region_cluster, d AS sales_date
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.store_stock_ranging_current` r
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.stores` st USING (store_id)
-  CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(start_date, end_date)) AS d
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.store_stock_ranging_current` r
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.stores` st USING (store_id)
+  CROSS JOIN anchor anc
+  CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(anc.start_date, anc.end_date)) AS d
   WHERE r.sku_nbr IN (SELECT sku_nbr FROM top_skus)
     AND r.ranging_status IN ('RA', 'LOW', 'OOS')
 ),
@@ -75,7 +79,7 @@ daily_depromoted AS (
       1.0 + COALESCE(ce.alpha_depth, 1.65) * POW(COALESCE(ed.avg_depth, 0.0), 0.75)
     ) AS clean_base_units
   FROM calendar_grid g
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
   LEFT JOIN cat_elasticity ce ON a.category_name = ce.category_name
   LEFT JOIN elast_daily ed
     ON g.sku_nbr = ed.sku_nbr AND g.region_cluster = ed.region_cluster AND g.sales_date = ed.sales_date
@@ -110,9 +114,9 @@ plan_adjusted AS (
     ROUND(SAFE_DIVIDE(SUM(f.base_units * COALESCE(p.planned_price, a.price)), NULLIF(SUM(f.base_units), 0)), 2) AS avg_planned_price,
     COUNTIF(COALESCE(p.is_promo, FALSE)) AS upcoming_promo_days
   FROM raw_forecast f
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
   LEFT JOIN cat_elasticity ce ON a.category_name = ce.category_name
-  LEFT JOIN `<YOUR_PROJECT_ID>.retail_range_review.commercial_plan` p
+  LEFT JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.commercial_plan` p
     ON f.sku_nbr = p.sku_nbr AND f.region_cluster = p.region_cluster AND f.plan_date = p.plan_date
   GROUP BY f.sku_nbr, f.region_cluster
 ),
@@ -123,8 +127,8 @@ inventory AS (
     SUM(r.soh) AS cluster_soh,
     SUM(r.on_order_qty) AS cluster_on_order,
     AVG(r.lead_time_days) AS avg_lead_time_days
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.store_stock_ranging_current` r
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.stores` st USING (store_id)
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.store_stock_ranging_current` r
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.stores` st USING (store_id)
   WHERE r.ranging_status IN ('RA', 'LOW', 'OOS')
   GROUP BY r.sku_nbr, st.region_cluster
 )
@@ -144,7 +148,7 @@ SELECT
   ROUND(GREATEST(f.plan_14d_units - inv.cluster_soh, 0) * COALESCE(f.avg_planned_price, a.price), 2) AS revenue_at_risk_aud
 FROM plan_adjusted f
 JOIN inventory inv USING (sku_nbr, region_cluster)
-JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
+JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
 WHERE f.plan_14d_units > inv.cluster_soh
 ORDER BY revenue_at_risk_aud DESC;
 ```
@@ -154,5 +158,9 @@ ORDER BY revenue_at_risk_aud DESC;
 Always benchmark `AI.FORECAST` across multiple rolling forecast origins, stratified by Fast vs. Mid/Slow movers, at the grain that matches your commercial decision:
 
 ```bash
-python3 scripts/run_stockout_forecast.py --grain cluster --horizon 14 --origins 4 --top-skus 20 --backtest
+# BigQuery MCP / sandbox mode (emits DECLARE-free SQL files and loads results from --data-dir)
+python3 scripts/run_stockout_forecast.py --project <PROJECT> --dataset <DATASET> --grain cluster --horizon 14 --origins 4 --top-skus 20 --backtest --data-dir /tmp/retail_backtest_data
+
+# Local CLI / authenticated SDK mode
+python3 scripts/run_stockout_forecast.py --project <PROJECT> --dataset <DATASET> --grain cluster --horizon 14 --origins 4 --top-skus 20 --backtest
 ```

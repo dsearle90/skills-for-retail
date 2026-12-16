@@ -1,8 +1,10 @@
 # Commercial Analytics SQL Playbook (BigQuery)
 
-Replace `<YOUR_PROJECT_ID>.retail_range_review` with the retailer's configured project/dataset (and substitute any mapped table/column names discovered via Query 0).
+Replace `<YOUR_PROJECT_ID>.<YOUR_DATASET>` with the retailer's configured project/dataset (and substitute any mapped table/column names discovered via Query 0).
 
-## 0. Schema Discovery (Run First on Any Unfamiliar Retailer Dataset)
+> **Read-Only MCP / Connector Rule:** Never use `DECLARE` scripting statements — read-only BigQuery MCP tools (`execute_sql_readonly`) reject multi-statement scripts. Every query below is a single read-only `SELECT` using an `anchor` CTE (or replace `(SELECT end_date FROM anchor)` with a literal `DATE 'YYYY-MM-DD'` when a table enforces `require_partition_filter`).
+
+## 0. Schema Discovery & Anchor Date (Run First on Any Unfamiliar Retailer Dataset)
 
 ```sql
 SELECT
@@ -10,18 +12,24 @@ SELECT
   column_name,
   data_type,
   is_nullable
-FROM `<YOUR_PROJECT_ID>.retail_range_review.INFORMATION_SCHEMA.COLUMNS`
+FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.INFORMATION_SCHEMA.COLUMNS`
 ORDER BY table_name, ordinal_position;
 ```
 
-## 1. Category Commercial Scorecard (Last 13 Weeks, Partition-Pruned)
+```sql
+-- Optional: fetch literal anchor date once if your sales table enforces require_partition_filter
+SELECT CAST(MAX(DATE(transaction_dt)) AS STRING) AS end_date
+FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`;
+```
+
+## 1. Category Commercial Scorecard (Last 13 Weeks)
 
 ```sql
-DECLARE end_date DATE DEFAULT (
-  SELECT MAX(DATE(transaction_dt)) FROM `<YOUR_PROJECT_ID>.retail_range_review.sales`
-);
-
-WITH sales_13w AS (
+WITH anchor AS (
+  SELECT MAX(DATE(transaction_dt)) AS end_date
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`
+),
+sales_13w AS (
   SELECT
     a.category_name,
     SUM(s.sku_subtotal) AS revenue_aud,
@@ -29,9 +37,10 @@ WITH sales_13w AS (
     SUM(s.sku_units_sold) AS units_sold,
     COUNT(DISTINCT s.basket_key) AS baskets,
     SAFE_DIVIDE(SUM(IF(s.is_promo, s.sku_subtotal, 0)), SUM(s.sku_subtotal)) AS promo_rev_share
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
-  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB(end_date, INTERVAL 90 DAY))
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
+  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB((SELECT end_date FROM anchor), INTERVAL 90 DAY))
+    AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
     AND a.article_status = 'ACTIVE'
   GROUP BY a.category_name
 )
@@ -50,11 +59,11 @@ ORDER BY revenue_aud DESC;
 ## 2. Top Sellers with Rate of Sale (ROS), Basket Value & Stock Status
 
 ```sql
-DECLARE end_date DATE DEFAULT (
-  SELECT MAX(DATE(transaction_dt)) FROM `<YOUR_PROJECT_ID>.retail_range_review.sales`
-);
-
-WITH ranging AS (
+WITH anchor AS (
+  SELECT MAX(DATE(transaction_dt)) AS end_date
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`
+),
+ranging AS (
   SELECT
     sku_nbr,
     COUNTIF(ranging_status IN ('RA', 'LOW', 'OOS')) AS ranged_stores,
@@ -62,7 +71,7 @@ WITH ranging AS (
     COUNTIF(ranging_status = 'LOW') AS low_stores,
     SUM(soh) AS national_soh,
     AVG(IF(current_facings > 0, current_facings, NULL)) AS avg_facings
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.store_stock_ranging_current`
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.store_stock_ranging_current`
   GROUP BY sku_nbr
 ),
 sku_sales AS (
@@ -73,8 +82,9 @@ sku_sales AS (
     SUM(s.sku_units_sold) AS units_13w,
     COUNT(DISTINCT s.basket_key) AS baskets_13w,
     AVG(s.transaction_total) AS avg_basket_value_with_sku
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB(end_date, INTERVAL 90 DAY))
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB((SELECT end_date FROM anchor), INTERVAL 90 DAY))
+    AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
   GROUP BY s.sku_nbr
 )
 SELECT
@@ -91,7 +101,7 @@ SELECT
   r.low_stores,
   r.oos_stores
 FROM sku_sales ss
-JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
+JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
 JOIN ranging r USING (sku_nbr)
 WHERE a.article_status = 'ACTIVE'
 ORDER BY ss.revenue_13w DESC
@@ -101,17 +111,17 @@ LIMIT 20;
 ## 3. Slow Movers / Delist Candidates ("Zombie SKUs" Consuming Shelf Space)
 
 ```sql
-DECLARE end_date DATE DEFAULT (
-  SELECT MAX(DATE(transaction_dt)) FROM `<YOUR_PROJECT_ID>.retail_range_review.sales`
-);
-
-WITH ranging AS (
+WITH anchor AS (
+  SELECT MAX(DATE(transaction_dt)) AS end_date
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`
+),
+ranging AS (
   SELECT
     sku_nbr,
     COUNTIF(ranging_status IN ('RA', 'LOW', 'OOS')) AS ranged_stores,
     SUM(current_facings) AS total_network_facings,
     AVG(IF(current_facings > 0, current_facings, NULL)) AS avg_facings
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.store_stock_ranging_current`
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.store_stock_ranging_current`
   GROUP BY sku_nbr
 ),
 sku_sales AS (
@@ -120,8 +130,9 @@ sku_sales AS (
     SUM(s.sku_subtotal) AS revenue_13w,
     SUM(s.gross_margin) AS gm_13w,
     SUM(s.sku_units_sold) AS units_13w
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB(end_date, INTERVAL 90 DAY))
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB((SELECT end_date FROM anchor), INTERVAL 90 DAY))
+    AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
   GROUP BY s.sku_nbr
 )
 SELECT
@@ -136,11 +147,11 @@ SELECT
   COALESCE(ss.units_13w, 0) AS units_13w,
   ROUND(COALESCE(ss.gm_13w, 0), 2) AS gm_13w_aud,
   ROUND(SAFE_DIVIDE(COALESCE(ss.gm_13w, 0), r.total_network_facings * a.sku_dim_x * 13.0), 4) AS gm_per_cm_per_wk
-FROM `<YOUR_PROJECT_ID>.retail_range_review.articles` a
+FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a
 JOIN ranging r USING (sku_nbr)
 LEFT JOIN sku_sales ss USING (sku_nbr)
 WHERE a.article_status = 'ACTIVE'
-  AND r.ranged_stores >= 50
+  AND r.ranged_stores >= 1 -- optionally raise to >= 50% of chain stores to focus on core distribution
   AND a.subcategory_name = 'Functional & Energy Drinks'
 ORDER BY gm_per_cm_per_wk ASC
 LIMIT 20;
@@ -149,10 +160,10 @@ LIMIT 20;
 ## 4. Performance by State & Store Format
 
 ```sql
-DECLARE end_date DATE DEFAULT (
-  SELECT MAX(DATE(transaction_dt)) FROM `<YOUR_PROJECT_ID>.retail_range_review.sales`
-);
-
+WITH anchor AS (
+  SELECT MAX(DATE(transaction_dt)) AS end_date
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`
+)
 SELECT
   st.store_state,
   st.store_type,
@@ -161,9 +172,10 @@ SELECT
   ROUND(SAFE_DIVIDE(SUM(s.sku_subtotal), COUNT(DISTINCT st.store_id)), 2) AS rev_per_store_aud,
   ROUND(100 * SAFE_DIVIDE(SUM(s.gross_margin), SUM(s.sku_subtotal)), 1) AS gm_pct,
   ROUND(SAFE_DIVIDE(SUM(s.sku_subtotal), COUNT(DISTINCT s.basket_key)), 2) AS avg_basket_aud
-FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-JOIN `<YOUR_PROJECT_ID>.retail_range_review.stores` st USING (store_id)
-WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB(end_date, INTERVAL 90 DAY))
+FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.stores` st USING (store_id)
+WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB((SELECT end_date FROM anchor), INTERVAL 90 DAY))
+  AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
 GROUP BY st.store_state, st.store_type
 ORDER BY revenue_13w_aud DESC;
 ```
@@ -173,11 +185,11 @@ ORDER BY revenue_13w_aud DESC;
 Measures **within-SKU daily velocity lift** (`promo_daily_units / non_promo_daily_units` per SKU × cluster), capturing both incremental basket traffic and larger basket quantities while eliminating fast-mover selection bias (Simpson's paradox).
 
 ```sql
-DECLARE end_date DATE DEFAULT (
-  SELECT MAX(DATE(transaction_dt)) FROM `<YOUR_PROJECT_ID>.retail_range_review.sales`
-);
-
-WITH sku_day_cluster AS (
+WITH anchor AS (
+  SELECT MAX(DATE(transaction_dt)) AS end_date
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`
+),
+sku_day_cluster AS (
   SELECT
     a.category_name,
     s.sku_nbr,
@@ -188,10 +200,11 @@ WITH sku_day_cluster AS (
     SUM(s.sku_subtotal) AS daily_rev,
     SUM(s.gross_margin) AS daily_gm,
     AVG(SAFE_DIVIDE(s.regular_price - s.sku_price, s.regular_price)) AS avg_depth
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.stores` st USING (store_id)
-  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB(end_date, INTERVAL 180 DAY))
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.stores` st USING (store_id)
+  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB((SELECT end_date FROM anchor), INTERVAL 180 DAY))
+    AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
     AND a.article_status = 'ACTIVE'
   GROUP BY 1, 2, 3, 4, 5
 ),
@@ -239,11 +252,11 @@ ORDER BY category_name, avg_discount_pct;
 Quantifies how each `region_cluster × store_type` over- or under-indexes relative to chain category mix (`100 = chain average`), alongside Private Label penetration and realized price tier.
 
 ```sql
-DECLARE end_date DATE DEFAULT (
-  SELECT MAX(DATE(transaction_dt)) FROM `<YOUR_PROJECT_ID>.retail_range_review.sales`
-);
-
-WITH scoped AS (
+WITH anchor AS (
+  SELECT MAX(DATE(transaction_dt)) AS end_date
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales`
+),
+scoped AS (
   SELECT
     st.region_cluster,
     st.store_type,
@@ -251,10 +264,11 @@ WITH scoped AS (
     a.is_private_label,
     s.sku_subtotal,
     s.sku_units_sold
-  FROM `<YOUR_PROJECT_ID>.retail_range_review.sales` s
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.articles` a USING (sku_nbr)
-  JOIN `<YOUR_PROJECT_ID>.retail_range_review.stores` st USING (store_id)
-  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB(end_date, INTERVAL 90 DAY))
+  FROM `<YOUR_PROJECT_ID>.<YOUR_DATASET>.sales` s
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.articles` a USING (sku_nbr)
+  JOIN `<YOUR_PROJECT_ID>.<YOUR_DATASET>.stores` st USING (store_id)
+  WHERE s.transaction_dt >= TIMESTAMP(DATE_SUB((SELECT end_date FROM anchor), INTERVAL 90 DAY))
+    AND s.transaction_dt < TIMESTAMP(DATE_ADD((SELECT end_date FROM anchor), INTERVAL 1 DAY))
     AND a.article_status = 'ACTIVE'
 ),
 chain_mix AS (

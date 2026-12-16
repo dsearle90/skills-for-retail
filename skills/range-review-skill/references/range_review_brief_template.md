@@ -1,67 +1,63 @@
-# Buyer Range Review Action Plan Template (1-Page Plain-English First)
+# Buyer Range Review Template (3-Part Progressive Disclosure)
 
-Always lead with a **simple, scannable 1-page buyer decision** organized into three clear buckets (**Do Now**, **Test First**, **Supplier Talking Points**). Keep Greek letters (`β`, `τ`), choice-model parameters (`v0`), and code enum strings (`NO_REGRET_CORE`, `CLUSTER_TRIAL_CANDIDATE`) out of Page 1—put full space-audit and stress-test details into the collapsible Technical Appendix at the bottom.
+**Brevity & Chart Rules:**
+- **Brevity is key.** Never write walls of text, tool/SQL narration, or repeat Part 1 inside Part 2 or Part 3.
+- **No unsolicited charts.** Do not render plots, charts, or visual widgets unless the user explicitly asks for one.
+- **Always split into exactly 3 parts:** (1) Visible ultra-succinct outcome, (2) Collapsed **`Go Deeper`** (concise action buckets), (3) Collapsed **`Deep Dive & Appendix`** (full SKU lists, Pareto scenarios, space audit, stress tests, and supplier brief). Leave a blank line immediately after `</summary>` so Markdown tables/lists render cleanly.
 
 ```markdown
-# Range Review Action Plan: [Category / Subcategory Scope]
+## Range Review Verdict: [Category / Subcategory Scope]
 
-**Scope:** `[National | Metro Express | Regional | Hypermarket]` · **Reviewed:** `N` Current Items + `M` New Candidates
+**Scope:** `[National | Store Format | Cluster]` · `N` Active SKUs + `M` Candidate NPDs
 
----
-
-## 1. The Bottom Line (30-Second Summary)
-- **Expected Annual Impact:** **`+$XX,XXX/yr` category profit (`+X.X%`)** and **`+$XX,XXX/yr` sales (`+X.X%`)** — using **zero extra shelf width** and **zero extra chiller space**.
-- **Confidence Check:** Stays profitable across all 4 stress tests (including zero basket halo, higher switching, weaker facing lift, and slower new-product velocity).
-- **One Operational Watch-Out:** Phase the `X` delists via natural stock sell-down over 6–8 weeks so you don't burn `~$XXXk` on immediate clearance markdowns.
-
----
-
-## 2. Your 3 Simple Action Buckets
-
-### ✅ Bucket 1: Do Now (High Confidence — Wins Under Every Stress Test)
-- **Add these `X` new products** (top picks below):
-| Product | Segment | Price | Margin % | Facings | Est. Annual Profit | Why It Earns Space |
-| :--- | :--- | ---: | ---: | :---: | ---: | :--- |
-
-- **Remove these `Y` consistent slow movers** (let stock run down naturally before relay):
-| Product | Segment | Weekly Profit / cm | Freed Facings | On-Hand Stock | Why Safe to Remove |
-| :--- | :--- | ---: | :---: | ---: | :--- |
-
-- **Give more facings to these `Z` high-demand heroes** (to stop recurring shelf stockouts):
-| Product | Current → New Facings | Why Expand |
-| :--- | :---: | :--- |
-
-### 🧪 Bucket 2: Test in Select Stores First (Format-Sensitive or Perishable)
-- List borderline candidates or chilled 12-pack items that work in **Metro / Hypermarkets** but risk spoilage in smaller stores.
-- Recommend an **8-week matched-pair store trial** (or ask the supplier for a 6-pack shipper) before rolling out nationally.
-
-### 🤝 Bucket 3: Supplier Talking Points (Next 2 Weeks)
-- **Suppliers losing items/facings:** Share low profit-per-cm and high promo reliance to negotiate lower cost, scan-down funding, or a clean stock run-down.
-- **Winning new-product suppliers:** Trade awarded shelf space for smaller chilled shippers (where flagged), launch promo support, and a 12-week sales-pace review gate.
-
----
+- **Impact (Zero Extra Space):** **`+$XX,XXX/yr` profit (`+X.X%`)** and **`+$XX,XXX/yr` sales (`+X.X%`)** — same SKU cap, shelf width, and chilled space.
+- **Confidence:** Profitable across all 4 stress tests (zero halo, higher switching, lower facing lift, slower NPD launch).
+- **Headline Actions:** Add **`X`** new products · Delist **`Y`** slow movers · Reallocate facings on **`Z`** existing items.
+- **Watch-Out:** Phase delists via 6–8 week natural sell-down to avoid `~$XXXk` in clearance markdowns.
 
 <details>
-<summary><b>Technical Appendix: Scenarios, Space Audit, Stress Tests & Merchant Overrides (For Finance / Data Science)</b></summary>
+<summary><b>Go Deeper</b></summary>
 
-### Scenario Trade-Off (Same Physical Shelf)
-| Strategy | Net Sales Δ | Net Profit Δ | Realized GM% | SKUs | Facings | Width (cm) | Chilled Facings | Private Label % |
+### Do Now (Wins Every Stress Test — Top Highlights)
+**Top Additions (`X` total — showing top 5):**
+| Product | Segment | Price | GM% | Facings | Est. Profit/yr |
+| :--- | :--- | ---: | ---: | :---: | ---: |
+
+**Top Removals (`Y` total — showing top 5):**
+| Product | Segment | Profit / cm / wk | Freed Facings | On-Hand Stock |
+| :--- | :--- | ---: | :---: | ---: |
+
+**Top Facing Expansions (`Z` changes — showing top 5):**
+| Product | Facings (Now → New) | Reason |
+| :--- | :---: | :--- |
+
+### Test First & Key Supplier Asks
+- **Store Trials:** 2–3 concise bullets on format-sensitive or chilled/perishable items to trial in Metro/Hypermarkets (or request smaller shippers).
+- **Supplier Priorities:** 2–3 concise bullets on cost/funding asks for delist-risk suppliers and launch support / 12-week review gates for winning NPD suppliers.
+
+</details>
+
+<details>
+<summary><b>Deep Dive & Appendix</b></summary>
+
+### Scenario Trade-Off & Physical Space Audit
+| Strategy | Net Sales Δ | Net Profit Δ | GM% | SKUs | Facings | Width (cm) | Chilled | PL % |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Current Baseline** | — | — | XX.X% | N | F | W | C | XX.X% |
+| **Baseline** | — | — | XX.X% | N | F | W | C | XX.X% |
 | **Sales-Max** | +$... (+X%) | +$... (+X%) | XX.X% | <=N | <=F | <=W | <=C | >=Base |
 | **Balanced (Rec.)** | **+$... (+X%)** | **+$... (+X%)** | **XX.X%** | <=N | <=F | <=W | <=C | >=Base |
 | **Margin-Max** | +$... (+X%) | +$... (+X%) | XX.X% | <=N | <=F | <=W | <=C | >=Base |
 
-### Stress-Test Envelope (Balanced Portfolio)
-| Stress Case | Net Sales Δ | Net Profit Δ | Still Profitable? |
+### 4-Regime Stress-Test Envelope (Balanced)
+| Stress Case | Net Sales Δ | Net Profit Δ | Profitable? |
 | :--- | ---: | ---: | :---: |
-| Without basket-halo upside | $... | $... | Yes |
-| Higher switching / cannibalization | $... | $... | Yes |
+| Zero basket halo | $... | $... | Yes |
+| Higher cannibalization | $... | $... | Yes |
 | Lower facing lift (`β = 0.10`) | $... | $... | Yes |
-| Slower new-product launch (`0.95×` peers) | $... | $... | Yes |
+| Slower NPD launch (`0.95×`) | $... | $... | Yes |
 
-### Semantic / Merchant Judgment Audit (`--llm-priors-json`, if applied)
-- **Rejected candidates / Protected dietary or KVI anchors / Variety diversity caps** and exact `$` impact vs. pure-quantitative baseline.
+### Full Action Lists, Supplier Negotiation Brief & Merchant Audit
+- Complete tables of all new listings, delists, facing changes, perishable shrink warnings, supplier negotiation talking points, `--llm-priors-json` reconciliation (`Quant-Only` vs. `Hybrid`), and `schema_capabilities` detected.
 
 </details>
 ```

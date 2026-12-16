@@ -16,72 +16,56 @@ description: >-
 metadata:
   display_name: Prospective NPD Swap Analyser
   display_description: Parallel market research, de-confounded basket halo, Monte Carlo & causal sensitivity stress-testing for Product A vs. Product B swaps.
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # Prospective NPD Swap Analyser (Altitude 3)
 
-This skill elevates a Retail Buyer from gut-feel SKU swaps to rigorous, data-grounded **Net Incremental Category Uplift** analysis. Given an incumbent SKU (**Product A**) and a prospective candidate (**Product B**, e.g., `article_status = 'CANDIDATE_NPD'` or supplier pitch), it runs **5 parallel analytical workstreams** and synthesizes a board-ready **Go / Regional Trial / No-Go** recommendation—including an exact **Break-Even Causal Frontier** and a ready-to-execute **Matched-Pair Store A/B Trial Design** for hypotheses that observational POS data cannot prove on its own.
+This skill evaluates whether swapping an incumbent SKU (**Product A**) for a prospective candidate (**Product B**, e.g. `CANDIDATE_NPD`) delivers **Net Incremental Category Profit & Sales**. It runs **5 parallel analytical workstreams** and outputs a board-ready **Go / Store Trial / No-Go** verdict with a Zero-Halo break-even frontier and matched-pair store A/B trial design.
 
 ## Bundled Resources
 
 | Resource | Purpose |
 | :--- | :--- |
-| [NPD Science & Market Research Framework](references/npd_science_and_research_framework.md) | Methodology for local + overseas trend triangulation, cold-start analog forecasting, trip-mission stratified halo, Kök-Fisher cannibalization & transferable demand, break-even causal frontiers, and matched-pair store trials |
-| [Decision Scorecard Template](references/decision_scorecard_template.md) | Executive output format for presenting the Product A vs. Product B swap recommendation, break-even frontier, sensitivity grid, and store trial plan |
-| [npd_swap_simulator.py](scripts/npd_swap_simulator.py) | Schema-adaptive Python Monte Carlo simulator (`INFORMATION_SCHEMA` auto-discovery + `--schema-map`) with Product A OOS de-censoring, promo-parity NPD pricing, correlated factor shocks, exact break-even causal frontier, net-net vendor funding, and 1-to-1 matched-pair store A/B trial design |
+| [NPD Science & Market Research Framework](references/npd_science_and_research_framework.md) | Methodology for local + overseas trend triangulation, cold-start analog forecasting, stratified halo, Kök-Fisher cannibalization & transferability, break-even frontiers, and matched-pair store trials |
+| [Decision Scorecard Template](references/decision_scorecard_template.md) | Mandatory 3-part progressive disclosure template (Visible verdict → `Go Deeper` → `Deep Dive & Appendix`) |
+| [npd_swap_simulator.py](scripts/npd_swap_simulator.py) | Schema-adaptive Monte Carlo simulator supporting **BigQuery MCP/connector `--data-dir` mode** (zero `bq` CLI needed), `bq` CLI, or `google-cloud-bigquery` SDK |
+
+## BigQuery Execution Mode (Check First — Zero Shims, Zero `DECLARE`)
+
+- **Never write a custom `bq` CLI shim, wrap `remote_cli`, or use `DECLARE` statements.**
+- **In BigQuery MCP / Gemini Enterprise sandboxes** (where BigQuery runs via `execute_sql_readonly` and `bq` CLI isn't installed or authenticated), pass `--data-dir`:
+  1. Run `python3 scripts/npd_swap_simulator.py --project <PROJECT> --dataset <DATASET> --sku-a <SKU_A> --sku-b <SKU_B> --llm-priors-json /tmp/llm_priors.json --data-dir /tmp/npd_swap_data`.
+  2. When the script outputs `{"status": "NEED_DATA", ...}`, execute all emitted single-statement SQL queries in parallel via `execute_sql_readonly` and save each raw output (flat JSON dicts, BigQuery REST `schema`/`rows`, JSONL, or CSV) to its `save_result_to` path.
+  3. Re-run the exact same command: Stage 1 discovery (`schema`, `date_bounds`, `meta`) → Stage 2 extract (`incumbent`, `analog_pool`, `halo_partners`, `trial_stores`) → Stage 3 deterministic simulation JSON in <1s.
+- **In local CLI/ADK environments** with authenticated `bq` CLI or `google-cloud-bigquery`, omit `--data-dir` to run directly (if neither is authenticated, the script automatically emits `NEED_DATA` without crashing).
 
 ## Parallel Execution Protocol (5 Workstreams)
 
-Execute these 5 workstreams in parallel before synthesizing:
+1. **Local Market Intelligence:** Check local retail peers (e.g., Coles, Woolworths, Aldi, IGA or the retailer's home market) for price-tier, flavour, pack-size, or dietary whitespace and seasonal catalysts.
+2. **Overseas Leading-Indicator Research:** Check UK/US/EU/Japan leading grocers (12–24 month lead indicators) for **Stage-2 repeat proof** (expanding shelf space, mainstream rollout, private-label followers) to ground `--momentum-mult` (`0.90x`–`1.22x`).
+3. **Empirical Incumbent Audit & Lookalike Analog Forecasting:** Ground Product A's 52W sales, GM, OOS-adjusted ROS, loyalty repeat, and trip-mission stratified halo (correlational upper bound); match Product B against active lookalikes via `npd_swap_simulator.py`.
+4. **Hybrid Merchant Judgment + Simulation (`--llm-priors-json`):** Encode qualitative flavour/dietary differentiation or anchor protections into `/tmp/llm_priors.json` (`commercial_fit_mult`, `differentiation_score`, `protect_from_delist`, `reject_candidate`, `rationale`) and run `scripts/npd_swap_simulator.py`.
+5. **Physical & Commercial Viability:** Audit shelf width (`sku_dim_x * facings`), cold-chain compatibility (`is_cold_chain`), perishable case-pack turn vs. `shelf_life_days`, and net-net `vendor_funding_pct`.
 
-### Workstream 1: Local Market & Competitive Intelligence
-- Benchmark the **local retail market** (e.g., Coles, Woolworths, Aldi, IGA in ANZ, or the retailer's home market):
-  - Does Product B fill a genuine **price-tier, pack-size, flavour, or dietary whitespace**?
-  - How does shelf `price` compare against local competitors and promotional cadence?
-  - Are there regional or seasonal launch catalysts?
+## Decision Rules
 
-### Workstream 2: Overseas Leading-Indicator Market Research
-- Research **leading overseas retail markets** (UK: Waitrose/M&S/Tesco; US: Whole Foods/Target/Trader Joe's; EU/Japan) that often lead local mainstream adoption by **12–24 months**:
-  - Look for **Stage-2 repeat proof** (expanding shelf space, mainstream rollout, private-label fast-followers), not short-lived social hype.
-  - Derive a defensible **Market Momentum Multiplier** (`0.90x` saturated/fading, `1.00x` parity, `1.08x–1.22x` validated growth) with cited sources and pass it to `--momentum-mult`.
+- **`GO (Swap Nationally)`:** Expected profit > 0, ≥7-in-10 win odds, stays positive with Zero Halo, no cold-chain/shrink blocker, passes market review.
+- **`TEST IN SELECT STORES FIRST`:** Positive expected profit with 5–6-in-10 win odds, assumption-sensitive, OR strong Metro/Hypermarket fit with slow small-format carton turn — cite the matched-pair trial count and Week-8 sales-pace gate.
+- **`NO-GO (Keep Current Item)`:** Negative expected profit, protected dietary/loyalty anchor, weak market fit, or unresolvable cold-chain blocker.
 
-### Workstream 3: Empirical Incumbent Audit, Stratified Basket Halo & Lookalike Analog Forecasting
-- Ground **Product A** in BigQuery (auto-adapting to the retailer's schema via `INFORMATION_SCHEMA` / `--schema-map`):
-  - 52-week Sales `$`, Gross Margin `$` & `%`, ROS (units/ranged store/week), Promo share, OOS rate.
-  - **Loyalty & Destination Risk (`loyalty_member_id`, if present):** Repeat purchase rate — flags destination SKUs where delisting triggers store switching.
-  - **Stratified Basket Halo (`basket_key` + `store_type` + weekend/weekday, if present):** Compares non-item basket value within the **same store format and day-type stratum** to reduce trip-mission selection bias, and labels halo explicitly as a *correlational upper bound*.
-- Solve **Product B's Cold-Start Problem** via multi-attribute lookalike matching against `ACTIVE` SKUs across segment, subcategory, price proximity, volume, cold-chain, and brand/private-label tier.
+## Mandatory Output Structure (3-Part Progressive Disclosure, Brevity & Charts)
 
-### Workstream 4: Hybrid Merchant Judgment + Quantitative Simulation
-- **Combine your semantic/merchandising judgment with deterministic math (Hybrid Neuro-Symbolic Workflow):**
-  - Tabular POS data cannot judge flavor appeal, dietary uniqueness (e.g., only gluten-free/caffeine-free item in a segment), brand fatigue, or local demographic fit.
-  - Synthesize Workstreams 1 & 2 into a small structured JSON file (`llm_priors.json`) with auditable per-SKU adjustments (`commercial_fit_mult`, `differentiation_score` in `[0,1]`, `protect_from_delist`, `reject_candidate`, and a 1-sentence `rationale`), then pass `--llm-priors-json` into the simulator:
-  ```bash
-  python3 scripts/npd_swap_simulator.py \
-    --sku-a <INCUMBENT_SKU> \
-    --sku-b <CANDIDATE_SKU> \
-    --llm-priors-json /tmp/llm_priors.json
-  ```
-- Inspect `buyer_plain_english`, Bear/Base/Bull financials, the Zero-Halo break-even thresholds, and the matched-pair store trial plan.
-
-### Workstream 5: Physical Shelf-Fit, Perishable Shrink & Commercial Viability
-- Audit physical and commercial parity:
-  - **Facing & Width Compatibility (`sku_dim_x * facings`):** Does B fit A's footprint?
-  - **Cold-Chain Constraint (`is_cold_chain`):** Blocker if A is ambient and B requires chilled/frozen cabinet space.
-  - **Case-Pack Turn & Perishable Shrink (`case_pack_qty`, `shelf_life_days` if present):** Flag backroom drag if carton turn > 5 weeks, and flag **hard shrink risk** if carton turn days exceed `shelf_life_days`.
-  - **Vendor Funding & Private-Label Mix (`vendor_funding_pct`, `supplier_id`, `is_private_label`):** Evaluate net-net commercial margin when supplier funding data exists.
-
-## Decision Rules & Buyer-First Synthesis
-
-Format the final answer using the **1-page plain-English template** in [references/decision_scorecard_template.md](references/decision_scorecard_template.md):
-- **Speak Buyer, Not Data Scientist:** Never put Greek letters (`κ`, `τ`, `Δ`), statistical power jargon, or raw code enums on Page 1. Use the `buyer_plain_english` translations and tuck full technical diagnostics into the collapsible Appendix.
-- **`GO (Swap Nationally)`:** Expected profit > 0, ≥7-in-10 win odds, stays positive without basket halo, no cold-chain/shrink blocker, and passes semantic/market review.
-- **`TEST IN SELECT STORES FIRST`:** Positive expected profit with 5–6-in-10 win odds, OR sensitive to assumptions, OR strong Metro/Hypermarket fit with slow small-format carton turn — include the 1-to-1 matched-pair store trial cohort and Week-8 pass/fail sales pace.
-- **`NO-GO (Keep Current Item or Pick Weaker Donor)`:** Negative expected profit, protected dietary/loyalty anchor, rejected on semantic/market fit, or unresolvable cold-chain blocker.
+Follow [references/decision_scorecard_template.md](references/decision_scorecard_template.md) strictly:
+- **Brevity is key.** No walls of text, no SQL/tool narration, no Greek letters (`κ`, `τ`, `Δ`) or stats jargon in Parts 1–2, and never repeat Part 1 verbatim inside Part 2 or Part 3.
+- **Charts policy:** **Do NOT render charts, plots, or visual widgets unless the user explicitly asks for a chart** (or a visual is strictly unavoidable).
+- **Always split your response into exactly 3 parts** (leave a blank line right after `</summary>`):
+  1. **Part 1 — Succinct Outcome (Always Visible):** Verdict headline + 3 crisp bullets (Expected profit & win odds, main watch-out, recommended next step).
+  2. **Part 2 — `<details><summary><b>Go Deeper</b></summary>` (Collapsed by default):** Compact side-by-side comparison table, 1–2 concise market-fit bullets, plain-English safety/break-even & Bear/Base/Bull range, and supplier ask.
+  3. **Part 3 — `<details><summary><b>Deep Dive & Appendix</b></summary>` (Collapsed by default):** P50 profit waterfall, 5-case causal sensitivity table, matched lookalike peers, matched-pair store trial cohort, `--llm-priors-json` audit, and schema capabilities.
 
 ## Guardrails
 
-- **No Hallucinated Numbers:** Every revenue, ROS, halo, waterfall, and stress-test figure MUST come from BigQuery and `scripts/npd_swap_simulator.py`.
-- **Report Causal Limits Transparently:** Never present observational basket halo or Monte Carlo probabilities as causal proof; always include the `Zero Halo` and parameter-shock stress table.
-- **Scale Boundary:** For 10+ candidates under total category shelf constraints, hand off to `range-review-skill`.
+- **No Hallucinated Numbers:** Every revenue, ROS, halo, waterfall, and stress-test figure must trace directly to BigQuery and `scripts/npd_swap_simulator.py`.
+- **Report Causal Limits Transparently:** Label observational basket halo as a correlational upper bound; always include Zero-Halo stress results.
+- **Scale Boundary:** For 10+ candidates under category shelf constraints, hand off to `range-review-skill`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Schema-Adaptive Integrated Constrained Category Range & Shelf-Space Optimizer (Altitude 4).
 
-Implements retail assortment and shelf-space operations research with ZERO external dependencies:
+Implements retail assortment and shelf-space operations research with ZERO external dependencies (Python 3 stdlib; works with BigQuery MCP/connector `--data-dir`, `bq` CLI, or `google-cloud-bigquery` SDK):
   - Schema-extensible: auto-discovers optional columns via INFORMATION_SCHEMA.COLUMNS
     and supports --schema-map JSON overrides for custom retailer table/column names.
   - Partition-pruned BigQuery SQL (direct TIMESTAMP bounds on transaction_dt).
@@ -29,6 +29,10 @@ Implements retail assortment and shelf-space operations research with ZERO exter
 """
 
 import argparse
+import csv
+import datetime
+import decimal
+import io
 import json
 import math
 import os
@@ -109,6 +113,29 @@ def load_schema_map(path):
     return tables, cols
 
 
+class BqUnavailableError(RuntimeError):
+    """Raised when neither local `bq` CLI nor authenticated `google-cloud-bigquery` SDK is available."""
+
+
+_AUTH_ERR_MARKERS = (
+    "reauthentication required",
+    "reauthentication failed",
+    "refreshing your current auth tokens",
+    "gcloud auth login",
+    "obtain new credentials",
+    "cannot prompt during non-interactive execution",
+    "could not find default credentials",
+    "default credentials were not found",
+    "no credentialed accounts",
+    "not currently have an active account",
+    "please run: gcloud auth",
+    "unable to find credentials",
+    "invalid_grant",
+    "token has been expired or revoked",
+    "unauthenticated",
+)
+
+
 def find_bq_binary():
     for cand in [
         shutil.which("bq"),
@@ -117,11 +144,46 @@ def find_bq_binary():
     ]:
         if cand and os.path.exists(cand):
             return cand
-    raise RuntimeError("Could not locate `bq` CLI")
+    return None
+
+
+def _run_bq_via_sdk(sql: str, project: str, location: str, max_rows: int = 50000):
+    try:
+        from google.cloud import bigquery  # type: ignore
+    except Exception as exc:
+        raise BqUnavailableError("Neither authenticated `bq` CLI nor `google-cloud-bigquery` Python SDK is available.") from exc
+
+    try:
+        client = bigquery.Client(project=project)
+        job = client.query(sql, location=location)
+        it = job.result(max_results=max_rows)
+    except Exception as exc:
+        msg = str(exc)
+        if any(m in msg.lower() for m in _AUTH_ERR_MARKERS):
+            raise BqUnavailableError(f"BigQuery Python SDK authentication unavailable: {msg}") from exc
+        raise RuntimeError(f"BigQuery SDK query failed: {msg}") from exc
+
+    rows = []
+    for row in it:
+        d = {}
+        for k, v in row.items():
+            if isinstance(v, decimal.Decimal):
+                d[k] = float(v)
+            elif isinstance(v, (datetime.date, datetime.datetime)):
+                d[k] = v.isoformat()
+            else:
+                d[k] = v
+        rows.append(d)
+    if len(rows) >= max_rows:
+        print(f"WARNING: Query returned max_rows={max_rows}; results may be truncated.", file=sys.stderr)
+    return rows
 
 
 def run_bq_query(sql: str, project: str, location: str, max_rows: int = 50000):
     bq_bin = find_bq_binary()
+    if not bq_bin:
+        return _run_bq_via_sdk(sql, project, location, max_rows=max_rows)
+
     cmd = [
         bq_bin,
         f"--project_id={project}",
@@ -132,14 +194,23 @@ def run_bq_query(sql: str, project: str, location: str, max_rows: int = 50000):
         f"--max_rows={max_rows}",
     ]
     env = os.environ.copy()
+    env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     if os.environ.get("BQ_DISABLE_CLIENT_CERT", "").lower() == "true":
         env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
-    proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False)
-    if proc.returncode != 0 and "cert_bytes" in (proc.stderr + proc.stdout):
-        env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
-        proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False)
+    try:
+        proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False, timeout=120)
+        if proc.returncode != 0 and "cert_bytes" in (proc.stderr + proc.stdout):
+            env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
+            proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False, timeout=120)
+    except subprocess.TimeoutExpired as exc:
+        raise BqUnavailableError("`bq` CLI timed out (likely waiting on authentication or network).") from exc
+
     if proc.returncode != 0:
-        raise RuntimeError(f"BigQuery query failed:\n{proc.stderr}\n{proc.stdout}")
+        combined = (proc.stderr + "\n" + proc.stdout).strip()
+        if any(m in combined.lower() for m in _AUTH_ERR_MARKERS):
+            # Fall back to Python SDK before switching to MCP offline mode
+            return _run_bq_via_sdk(sql, project, location, max_rows=max_rows)
+        raise RuntimeError(f"BigQuery query failed:\n{combined}")
     out = proc.stdout.strip()
     rows = json.loads(out) if out else []
     if len(rows) >= max_rows:
@@ -147,16 +218,198 @@ def run_bq_query(sql: str, project: str, location: str, max_rows: int = 50000):
     return rows
 
 
-def introspect_schema(project: str, dataset: str, location: str):
-    sql = f"""
-    SELECT table_name, column_name
-    FROM `{project}.{dataset}.INFORMATION_SCHEMA.COLUMNS`
-    """
-    rows = run_bq_query(sql, project, location, max_rows=5000)
+def _decode_bq_cell(cell, field):
+    if cell is None:
+        return None
+    val = cell.get("v") if isinstance(cell, dict) and "v" in cell else cell
+    if val is None:
+        return None
+    mode = str(field.get("mode", "")).upper()
+    ftype = str(field.get("type", "")).upper()
+    if mode == "REPEATED" and isinstance(val, list):
+        sub_field = dict(field)
+        sub_field["mode"] = "NULLABLE"
+        return [_decode_bq_cell(item, sub_field) for item in val]
+    if ftype in ("RECORD", "STRUCT") and isinstance(val, dict) and "f" in val:
+        sub_fields = field.get("fields", [])
+        return {
+            sf["name"]: _decode_bq_cell(sc, sf)
+            for sf, sc in zip(sub_fields, val.get("f", []))
+        }
+    return val
+
+
+def _extract_rows_from_obj(obj, inherited_fields=None):
+    """Parse flat JSON dicts, BigQuery REST schema/rows (f/v), MCP envelopes, NDJSON, or CSV into list[dict]."""
+    if obj is None:
+        return []
+    if isinstance(obj, str):
+        text = obj.strip()
+        if not text:
+            return []
+        try:
+            return _extract_rows_from_obj(json.loads(text), inherited_fields)
+        except json.JSONDecodeError:
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if lines and lines[0].startswith("{"):
+                out = []
+                for ln in lines:
+                    out.extend(_extract_rows_from_obj(json.loads(ln), inherited_fields))
+                return out
+            if lines and "," in lines[0]:
+                out = []
+                for row in csv.DictReader(io.StringIO(text)):
+                    out.append({k: (None if v in ("", "NULL", "null", "None") else v) for k, v in row.items()})
+                return out
+            raise ValueError(f"Unrecognized text format in BigQuery result file: {text[:120]!r}")
+
+    if isinstance(obj, list):
+        if not obj:
+            return []
+        if all(
+            isinstance(x, dict)
+            and any(k in x for k in ("rows", "schema", "content", "data", "results", "records"))
+            for x in obj
+        ):
+            out = []
+            fields = inherited_fields
+            for page in obj:
+                if isinstance(page.get("schema"), dict) and page["schema"].get("fields"):
+                    fields = page["schema"]["fields"]
+                out.extend(_extract_rows_from_obj(page, fields))
+            return out
+        if all(isinstance(x, dict) for x in obj):
+            if inherited_fields and all("f" in x and isinstance(x["f"], list) for x in obj):
+                return [
+                    {
+                        f["name"]: _decode_bq_cell(cell, f)
+                        for f, cell in zip(inherited_fields, row["f"])
+                    }
+                    for row in obj
+                ]
+            return obj
+        if inherited_fields and all(isinstance(x, list) for x in obj):
+            names = [f["name"] if isinstance(f, dict) else str(f) for f in inherited_fields]
+            return [dict(zip(names, row)) for row in obj]
+        return []
+
+    if isinstance(obj, dict):
+        if isinstance(obj.get("content"), list):
+            out = []
+            for block in obj["content"]:
+                if isinstance(block, dict):
+                    if "text" in block:
+                        out.extend(_extract_rows_from_obj(block["text"], inherited_fields))
+                    elif "json" in block:
+                        out.extend(_extract_rows_from_obj(block["json"], inherited_fields))
+                else:
+                    out.extend(_extract_rows_from_obj(block, inherited_fields))
+            return out
+
+        fields = inherited_fields
+        if isinstance(obj.get("schema"), dict) and obj["schema"].get("fields"):
+            fields = obj["schema"]["fields"]
+        elif isinstance(obj.get("columns"), list):
+            fields = [c if isinstance(c, dict) else {"name": str(c)} for c in obj["columns"]]
+        elif isinstance(obj.get("headers"), list):
+            fields = [{"name": str(c)} for c in obj["headers"]]
+
+        for key in ("rows", "data", "results", "records"):
+            if key in obj:
+                return _extract_rows_from_obj(obj[key], fields)
+        if "result" in obj:
+            return _extract_rows_from_obj(obj["result"], fields)
+        if any(k in obj for k in ("schema", "totalRows", "jobComplete", "jobReference")):
+            return []
+        return [obj]
+
+    return []
+
+
+def find_data_file(data_dir, name: str):
+    if not data_dir:
+        return None
+    for ext in (".json", ".jsonl", ".ndjson", ".csv"):
+        cand = os.path.join(data_dir, f"{name}{ext}")
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def load_table_rows(path: str):
+    with open(path, "r", encoding="utf-8") as f:
+        raw_text = f.read().strip()
+    if not raw_text:
+        return []
+    if path.lower().endswith(".csv"):
+        return [
+            {k: (None if v in ("", "NULL", "null", "None") else v) for k, v in row.items()}
+            for row in csv.DictReader(io.StringIO(raw_text))
+        ]
+    return _extract_rows_from_obj(raw_text)
+
+
+def emit_need_data(data_dir: str, stage: str, queries, reason=None):
+    """Write DECLARE-free SQL files and emit a structured NEED_DATA manifest for BigQuery MCP/connector execution."""
+    sql_dir = os.path.join(data_dir, "sql")
+    os.makedirs(sql_dir, exist_ok=True)
+    manifest_queries = []
+    for name, sql in queries:
+        clean_sql = sql.strip()
+        sql_path = os.path.join(sql_dir, f"{name}.sql")
+        with open(sql_path, "w", encoding="utf-8") as f:
+            f.write(clean_sql + "\n")
+        manifest_queries.append({
+            "name": name,
+            "sql_file": sql_path,
+            "save_result_to": os.path.join(data_dir, f"{name}.json"),
+            "sql": clean_sql,
+        })
+    payload = {
+        "status": "NEED_DATA",
+        "stage": stage,
+        "data_dir": data_dir,
+        "instructions": (
+            "Execute each read-only SQL query below via your BigQuery MCP/connector tool "
+            "(e.g. execute_sql_readonly — single-statement, DECLARE-free SQL), save each raw output "
+            "(flat JSON dicts, BigQuery REST schema/rows, JSONL, or CSV) to `save_result_to`, "
+            f"then re-run this script with `--data-dir {data_dir}`. "
+            "Do NOT write a custom `bq` CLI shim or wrap `remote_cli`."
+        ),
+        "queries": manifest_queries,
+    }
+    if reason:
+        payload["note"] = reason
+    print(json.dumps(payload, indent=2))
+    sys.exit(0)
+
+
+def parse_schema_rows(rows):
     schema = {}
     for r in rows:
         schema.setdefault(r["table_name"], set()).add(r["column_name"])
     return schema
+
+
+def build_schema_sql(project: str, dataset: str) -> str:
+    return (
+        f"SELECT table_name, column_name\n"
+        f"FROM `{project}.{dataset}.INFORMATION_SCHEMA.COLUMNS`"
+    )
+
+
+def build_date_bounds_sql(project: str, dataset: str, tables, c) -> str:
+    fq_sales = f"`{project}.{dataset}.{tables['sales']}`"
+    return (
+        f"SELECT CAST(MAX(DATE({c['transaction_dt']})) AS STRING) AS end_date,\n"
+        f"       DATE_DIFF(MAX(DATE({c['transaction_dt']})), MIN(DATE({c['transaction_dt']})), DAY) AS history_days\n"
+        f"FROM {fq_sales}"
+    )
+
+
+def introspect_schema(project: str, dataset: str, location: str):
+    rows = run_bq_query(build_schema_sql(project, dataset), project, location, max_rows=5000)
+    return parse_schema_rows(rows)
 
 
 def sql_escape(val: str) -> str:
@@ -186,7 +439,8 @@ def load_forecast_signals(path):
 
 def load_scope_data(
     project, dataset, location, tables, c, schema,
-    category=None, subcategories=None, store_type=None, region_cluster=None
+    category=None, subcategories=None, store_type=None, region_cluster=None,
+    data_dir=None, emit_sql=False, date_bounds_rows=None,
 ):
     art_cols = schema.get(tables["articles"], set())
     store_cols = schema.get(tables["stores"], set())
@@ -226,14 +480,17 @@ def load_scope_data(
     fq_sales = f"`{project}.{dataset}.{tables['sales']}`"
 
     # Fetch date bounds once so main scan uses direct TIMESTAMP partition pruning
-    b_rows = run_bq_query(
-        f"SELECT CAST(MAX(DATE({c['transaction_dt']})) AS STRING) AS end_date, "
-        f"DATE_DIFF(MAX(DATE({c['transaction_dt']})), MIN(DATE({c['transaction_dt']})), DAY) AS history_days "
-        f"FROM {fq_sales}",
-        project, location, max_rows=5,
-    )
-    end_date_str = b_rows[0]["end_date"]
-    history_days = int(b_rows[0]["history_days"] or 0)
+    if date_bounds_rows is not None:
+        b_rows = date_bounds_rows
+    else:
+        b_rows = run_bq_query(
+            build_date_bounds_sql(project, dataset, tables, c),
+            project, location, max_rows=5,
+        )
+    if not b_rows or not b_rows[0].get("end_date"):
+        raise RuntimeError("No transaction rows found in sales table (missing end_date).")
+    end_date_str = str(b_rows[0]["end_date"])[:10]
+    history_days = int(float(b_rows[0].get("history_days") or 0))
 
     where_parts = []
     if category:
@@ -452,7 +709,13 @@ def load_scope_data(
     LEFT JOIN loyalty l USING (sku_nbr)
     CROSS JOIN cat_gm_base cg
     """
-    rows = run_bq_query(sql, project, location, max_rows=50000)
+    if data_dir:
+        scope_file = find_data_file(data_dir, "scope_data")
+        if emit_sql or not scope_file:
+            emit_need_data(data_dir, "extract", [("scope_data", sql)])
+        rows = load_table_rows(scope_file)
+    else:
+        rows = run_bq_query(sql, project, location, max_rows=50000)
     return rows, caps, history_days
 
 
@@ -494,30 +757,30 @@ def prepare_items(
             "unit_gm": float(r["price"]) - float(r["unit_cost"]),
             "dim_x": float(r["sku_dim_x"]),
             "volume": float(r["sku_volume"]),
-            "default_facings": int(r["default_facings"]),
-            "case_pack_qty": int(r["case_pack_qty"]),
-            "shelf_life_days": int(r["shelf_life_days"]) if r.get("shelf_life_days") is not None else None,
+            "default_facings": int(float(r.get("default_facings") or 2)),
+            "case_pack_qty": int(float(r.get("case_pack_qty") or 12)),
+            "shelf_life_days": int(float(r["shelf_life_days"])) if r.get("shelf_life_days") is not None else None,
             "vendor_funding_pct": float(r.get("vendor_funding_pct") or 0.0),
             "supplier_id": r["supplier_id"],
             "supplier_name": r["supplier_name"],
             "status": r["article_status"],
-            "ranged_stores": int(r["ranged_stores"]),
-            "low_oos_stores": int(r["low_oos_stores"]),
-            "total_soh": int(r.get("total_soh") or 0),
+            "ranged_stores": int(float(r.get("ranged_stores") or 0)),
+            "low_oos_stores": int(float(r.get("low_oos_stores") or 0)),
+            "total_soh": int(float(r.get("total_soh") or 0)),
             "avg_oos_days_13w": float(r["avg_oos_days_13w"]) if r.get("avg_oos_days_13w") is not None else None,
-            "base_facings": max(1, min(5, int(round(float(r["avg_facings"] or r["default_facings"]))))),
-            "units_52w": float(r["units_52w"]),
-            "rev_52w": float(r["rev_52w"]),
-            "gm_52w": float(r["gm_52w"]),
-            "baskets_52w": float(r["baskets_52w"]),
-            "units_13w": float(r["units_13w"]),
-            "units_13w_nonpromo": float(r["units_13w_nonpromo"]),
-            "units_13w_ly": float(r["units_13w_ly"]),
-            "units_13w_ly_nonpromo": float(r["units_13w_ly_nonpromo"]),
-            "stratified_halo_prem": float(r["stratified_halo_prem"] or 0.0),
-            "mean_gm_pct": float(r["mean_gm_pct"] or 0.35),
-            "unique_members": int(r["unique_members"]),
-            "repeat_members": int(r["repeat_members"]),
+            "base_facings": max(1, min(5, int(round(float(r.get("avg_facings") or r.get("default_facings") or 2))))),
+            "units_52w": float(r.get("units_52w") or 0.0),
+            "rev_52w": float(r.get("rev_52w") or 0.0),
+            "gm_52w": float(r.get("gm_52w") or 0.0),
+            "baskets_52w": float(r.get("baskets_52w") or 0.0),
+            "units_13w": float(r.get("units_13w") or 0.0),
+            "units_13w_nonpromo": float(r.get("units_13w_nonpromo") or 0.0),
+            "units_13w_ly": float(r.get("units_13w_ly") or 0.0),
+            "units_13w_ly_nonpromo": float(r.get("units_13w_ly_nonpromo") or 0.0),
+            "stratified_halo_prem": float(r.get("stratified_halo_prem") or 0.0),
+            "mean_gm_pct": float(r.get("mean_gm_pct") or 0.35),
+            "unique_members": int(float(r.get("unique_members") or 0)),
+            "repeat_members": int(float(r.get("repeat_members") or 0)),
         }
         item["repeat_rate"] = (
             item["repeat_members"] / item["unique_members"] if item["unique_members"] > 0 else 0.12
@@ -1264,21 +1527,47 @@ def main():
     parser.add_argument("--scenario", choices=["all", "sales", "margin", "balanced"], default="all", help="Scenario(s) to optimize")
     parser.add_argument("--npd-momentum-mult", type=float, default=1.08, help="External local+overseas market momentum multiplier for NPDs")
     parser.add_argument("--include-vendor-funding", action="store_true", help="Include vendor_funding_pct in net-net commercial margin objective")
+    parser.add_argument("--data-dir", default=None, help="Offline MCP/connector mode: directory holding pre-fetched BigQuery result files (schema.json, date_bounds.json, scope_data.json). If files are missing, writes DECLARE-free SQL files and exits 0 with a NEED_DATA manifest.")
+    parser.add_argument("--emit-sql", action="store_true", help="Force-emit DECLARE-free SQL files for the current stage into --data-dir (or /tmp/range_review_data) without executing BigQuery.")
     parser.add_argument("--skip-robustness", action="store_true", help="Skip 4-regime robustness envelope for faster execution")
     args = parser.parse_args()
 
     validate_ident(args.project, "project")
     validate_ident(args.dataset, "dataset")
     tables, cols = load_schema_map(args.schema_map)
-    schema = introspect_schema(args.project, args.dataset, args.location)
     forecast_signals = load_forecast_signals(args.forecast_json)
     llm_priors = load_llm_priors(args.llm_priors_json)
-
     subcats = [s.strip() for s in args.subcategories.split(",") if s.strip()] if args.subcategories and not args.category else None
+
+    data_dir = args.data_dir or ("/tmp/range_review_data" if args.emit_sql else None)
+    discovery_queries = [
+        ("schema", build_schema_sql(args.project, args.dataset)),
+        ("date_bounds", build_date_bounds_sql(args.project, args.dataset, tables, cols)),
+    ]
+
+    date_bounds_rows = None
+    if data_dir:
+        schema_file = find_data_file(data_dir, "schema")
+        bounds_file = find_data_file(data_dir, "date_bounds")
+        missing_disc = [
+            (name, sql) for name, sql in discovery_queries
+            if not find_data_file(data_dir, name)
+        ]
+        if missing_disc:
+            emit_need_data(data_dir, "discovery", missing_disc)
+        schema = parse_schema_rows(load_table_rows(schema_file))
+        date_bounds_rows = load_table_rows(bounds_file)
+    else:
+        try:
+            schema = introspect_schema(args.project, args.dataset, args.location)
+        except BqUnavailableError as exc:
+            emit_need_data("/tmp/range_review_data", "discovery", discovery_queries, reason=str(exc))
+
     rows, caps, history_days = load_scope_data(
         args.project, args.dataset, args.location, tables, cols, schema,
         category=args.category, subcategories=subcats,
         store_type=args.store_type, region_cluster=args.region_cluster,
+        data_dir=data_dir, emit_sql=args.emit_sql, date_bounds_rows=date_bounds_rows,
     )
     if not rows:
         raise RuntimeError("No articles found for the specified scope.")

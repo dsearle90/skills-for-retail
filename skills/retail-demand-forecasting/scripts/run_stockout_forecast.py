@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Grain-aware, baseline-decomposed BigQuery AI.FORECAST (TimesFM) demand forecasting & rolling backtest.
 
-Key capabilities (zero external dependencies — Python 3 stdlib + bq CLI):
+Key capabilities (zero external dependencies — Python 3 stdlib; works with BigQuery MCP/connector `--data-dir`, `bq` CLI, or `google-cloud-bigquery` SDK):
   - Schema-adaptive: inspects INFORMATION_SCHEMA.COLUMNS at runtime and supports
     --schema-map JSON overrides for custom retailer table/column names.
   - Partition-pruned BigQuery SQL (direct TIMESTAMP bounds on transaction_dt).
@@ -27,12 +27,17 @@ Key capabilities (zero external dependencies — Python 3 stdlib + bq CLI):
 """
 
 import argparse
+import csv
+import datetime
+import decimal
+import io
 import json
 import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 
 DEFAULT_TABLES = {
     "articles": "articles",
@@ -99,6 +104,29 @@ def load_schema_map(path):
     return tables, cols
 
 
+class BqUnavailableError(RuntimeError):
+    """Raised when neither local `bq` CLI nor authenticated `google-cloud-bigquery` SDK is available."""
+
+
+_AUTH_ERR_MARKERS = (
+    "reauthentication required",
+    "reauthentication failed",
+    "refreshing your current auth tokens",
+    "gcloud auth login",
+    "obtain new credentials",
+    "cannot prompt during non-interactive execution",
+    "could not find default credentials",
+    "default credentials were not found",
+    "no credentialed accounts",
+    "not currently have an active account",
+    "please run: gcloud auth",
+    "unable to find credentials",
+    "invalid_grant",
+    "token has been expired or revoked",
+    "unauthenticated",
+)
+
+
 def find_bq_binary():
     for cand in [
         shutil.which("bq"),
@@ -107,11 +135,44 @@ def find_bq_binary():
     ]:
         if cand and os.path.exists(cand):
             return cand
-    raise RuntimeError("Could not locate `bq` CLI on PATH or ~/google-cloud-sdk/bin/bq")
+    return None
+
+
+def _run_bq_via_sdk(sql: str, project: str, location: str, max_rows: int = 5000):
+    try:
+        from google.cloud import bigquery  # type: ignore
+    except Exception as exc:
+        raise BqUnavailableError("Neither authenticated `bq` CLI nor `google-cloud-bigquery` Python SDK is available.") from exc
+
+    try:
+        client = bigquery.Client(project=project)
+        job = client.query(sql, location=location)
+        it = job.result(max_results=max_rows)
+    except Exception as exc:
+        msg = str(exc)
+        if any(m in msg.lower() for m in _AUTH_ERR_MARKERS):
+            raise BqUnavailableError(f"BigQuery Python SDK authentication unavailable: {msg}") from exc
+        raise RuntimeError(f"BigQuery SDK query failed: {msg}") from exc
+
+    rows = []
+    for row in it:
+        d = {}
+        for k, v in row.items():
+            if isinstance(v, decimal.Decimal):
+                d[k] = float(v)
+            elif isinstance(v, (datetime.date, datetime.datetime)):
+                d[k] = v.isoformat()
+            else:
+                d[k] = v
+        rows.append(d)
+    return rows
 
 
 def run_bq_query(sql: str, project: str, location: str, max_rows: int = 5000):
     bq_bin = find_bq_binary()
+    if not bq_bin:
+        return _run_bq_via_sdk(sql, project, location, max_rows=max_rows)
+
     cmd = [
         bq_bin,
         f"--project_id={project}",
@@ -122,30 +183,216 @@ def run_bq_query(sql: str, project: str, location: str, max_rows: int = 5000):
         f"--max_rows={max_rows}",
     ]
     env = os.environ.copy()
+    env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     if os.environ.get("BQ_DISABLE_CLIENT_CERT", "").lower() == "true":
         env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
 
-    proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False)
-    # Fallback only for the known bq CLI Python 3.14 mtls cert_bytes NoneType crash
-    if proc.returncode != 0 and "cert_bytes" in (proc.stderr + proc.stdout):
-        env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
-        proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False)
+    try:
+        proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False, timeout=120)
+        # Fallback only for the known bq CLI Python 3.14 mtls cert_bytes NoneType crash
+        if proc.returncode != 0 and "cert_bytes" in (proc.stderr + proc.stdout):
+            env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] = "false"
+            proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, env=env, check=False, timeout=120)
+    except subprocess.TimeoutExpired as exc:
+        raise BqUnavailableError("`bq` CLI timed out (likely waiting on authentication or network).") from exc
+
     if proc.returncode != 0:
-        raise RuntimeError(f"BigQuery query failed:\n{proc.stderr}\n{proc.stdout}")
+        combined = (proc.stderr + "\n" + proc.stdout).strip()
+        if any(m in combined.lower() for m in _AUTH_ERR_MARKERS):
+            return _run_bq_via_sdk(sql, project, location, max_rows=max_rows)
+        raise RuntimeError(f"BigQuery query failed:\n{combined}")
     out = proc.stdout.strip()
     return json.loads(out) if out else []
 
 
-def introspect_schema(project: str, dataset: str, location: str):
-    sql = f"""
-    SELECT table_name, column_name
-    FROM `{project}.{dataset}.INFORMATION_SCHEMA.COLUMNS`
-    """
-    rows = run_bq_query(sql, project, location, max_rows=5000)
+def _decode_bq_cell(cell, field):
+    if cell is None:
+        return None
+    val = cell.get("v") if isinstance(cell, dict) and "v" in cell else cell
+    if val is None:
+        return None
+    mode = str(field.get("mode", "")).upper()
+    ftype = str(field.get("type", "")).upper()
+    if mode == "REPEATED" and isinstance(val, list):
+        sub_field = dict(field)
+        sub_field["mode"] = "NULLABLE"
+        return [_decode_bq_cell(item, sub_field) for item in val]
+    if ftype in ("RECORD", "STRUCT") and isinstance(val, dict) and "f" in val:
+        sub_fields = field.get("fields", [])
+        return {
+            sf["name"]: _decode_bq_cell(sc, sf)
+            for sf, sc in zip(sub_fields, val.get("f", []))
+        }
+    return val
+
+
+def _extract_rows_from_obj(obj, inherited_fields=None):
+    """Parse flat JSON dicts, BigQuery REST schema/rows (f/v), MCP envelopes, NDJSON, or CSV into list[dict]."""
+    if obj is None:
+        return []
+    if isinstance(obj, str):
+        text = obj.strip()
+        if not text:
+            return []
+        try:
+            return _extract_rows_from_obj(json.loads(text), inherited_fields)
+        except json.JSONDecodeError:
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if lines and lines[0].startswith("{"):
+                out = []
+                for ln in lines:
+                    out.extend(_extract_rows_from_obj(json.loads(ln), inherited_fields))
+                return out
+            if lines and "," in lines[0]:
+                out = []
+                for row in csv.DictReader(io.StringIO(text)):
+                    out.append({k: (None if v in ("", "NULL", "null", "None") else v) for k, v in row.items()})
+                return out
+            raise ValueError(f"Unrecognized text format in BigQuery result file: {text[:120]!r}")
+
+    if isinstance(obj, list):
+        if not obj:
+            return []
+        if all(
+            isinstance(x, dict)
+            and any(k in x for k in ("rows", "schema", "content", "data", "results", "records"))
+            for x in obj
+        ):
+            out = []
+            fields = inherited_fields
+            for page in obj:
+                if isinstance(page.get("schema"), dict) and page["schema"].get("fields"):
+                    fields = page["schema"]["fields"]
+                out.extend(_extract_rows_from_obj(page, fields))
+            return out
+        if all(isinstance(x, dict) for x in obj):
+            if inherited_fields and all("f" in x and isinstance(x["f"], list) for x in obj):
+                return [
+                    {
+                        f["name"]: _decode_bq_cell(cell, f)
+                        for f, cell in zip(inherited_fields, row["f"])
+                    }
+                    for row in obj
+                ]
+            return obj
+        if inherited_fields and all(isinstance(x, list) for x in obj):
+            names = [f["name"] if isinstance(f, dict) else str(f) for f in inherited_fields]
+            return [dict(zip(names, row)) for row in obj]
+        return []
+
+    if isinstance(obj, dict):
+        if isinstance(obj.get("content"), list):
+            out = []
+            for block in obj["content"]:
+                if isinstance(block, dict):
+                    if "text" in block:
+                        out.extend(_extract_rows_from_obj(block["text"], inherited_fields))
+                    elif "json" in block:
+                        out.extend(_extract_rows_from_obj(block["json"], inherited_fields))
+                else:
+                    out.extend(_extract_rows_from_obj(block, inherited_fields))
+            return out
+
+        fields = inherited_fields
+        if isinstance(obj.get("schema"), dict) and obj["schema"].get("fields"):
+            fields = obj["schema"]["fields"]
+        elif isinstance(obj.get("columns"), list):
+            fields = [c if isinstance(c, dict) else {"name": str(c)} for c in obj["columns"]]
+        elif isinstance(obj.get("headers"), list):
+            fields = [{"name": str(c)} for c in obj["headers"]]
+
+        for key in ("rows", "data", "results", "records"):
+            if key in obj:
+                return _extract_rows_from_obj(obj[key], fields)
+        if "result" in obj:
+            return _extract_rows_from_obj(obj["result"], fields)
+        if any(k in obj for k in ("schema", "totalRows", "jobComplete", "jobReference")):
+            return []
+        return [obj]
+
+    return []
+
+
+def find_data_file(data_dir, name: str):
+    if not data_dir:
+        return None
+    for ext in (".json", ".jsonl", ".ndjson", ".csv"):
+        cand = os.path.join(data_dir, f"{name}{ext}")
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def load_table_rows(path: str):
+    with open(path, "r", encoding="utf-8") as f:
+        raw_text = f.read().strip()
+    if not raw_text:
+        return []
+    if path.lower().endswith(".csv"):
+        return [
+            {k: (None if v in ("", "NULL", "null", "None") else v) for k, v in row.items()}
+            for row in csv.DictReader(io.StringIO(raw_text))
+        ]
+    return _extract_rows_from_obj(raw_text)
+
+
+def emit_need_data(data_dir: str, stage: str, queries, reason=None):
+    """Write DECLARE-free SQL files and emit a structured NEED_DATA manifest for BigQuery MCP/connector execution."""
+    sql_dir = os.path.join(data_dir, "sql")
+    os.makedirs(sql_dir, exist_ok=True)
+    manifest_queries = []
+    for name, sql in queries:
+        clean_sql = sql.strip()
+        sql_path = os.path.join(sql_dir, f"{name}.sql")
+        with open(sql_path, "w", encoding="utf-8") as f:
+            f.write(clean_sql + "\n")
+        manifest_queries.append({
+            "name": name,
+            "sql_file": sql_path,
+            "save_result_to": os.path.join(data_dir, f"{name}.json"),
+            "sql": clean_sql,
+        })
+    payload = {
+        "status": "NEED_DATA",
+        "stage": stage,
+        "data_dir": data_dir,
+        "instructions": (
+            "Execute each read-only SQL query below via your BigQuery MCP/connector tool "
+            "(e.g. execute_sql_readonly — single-statement, DECLARE-free SQL), save each raw output "
+            "(flat JSON dicts, BigQuery REST schema/rows, JSONL, or CSV) to `save_result_to`, "
+            f"then re-run this script with `--data-dir {data_dir}`. "
+            "Do NOT write a custom `bq` CLI shim or wrap `remote_cli`."
+        ),
+        "queries": manifest_queries,
+    }
+    if reason:
+        payload["note"] = reason
+    print(json.dumps(payload, indent=2))
+    sys.exit(0)
+
+
+def parse_schema_rows(rows):
     schema = {}
     for r in rows:
         schema.setdefault(r["table_name"], set()).add(r["column_name"])
     return schema
+
+
+def build_schema_sql(project: str, dataset: str) -> str:
+    return (
+        f"SELECT table_name, column_name\n"
+        f"FROM `{project}.{dataset}.INFORMATION_SCHEMA.COLUMNS`"
+    )
+
+
+def build_date_bounds_sql(project: str, dataset: str, tables, c) -> str:
+    fq_sales = f"`{project}.{dataset}.{tables['sales']}`"
+    return f"SELECT CAST(MAX(DATE({c['transaction_dt']})) AS STRING) AS max_date FROM {fq_sales}"
+
+
+def introspect_schema(project: str, dataset: str, location: str):
+    rows = run_bq_query(build_schema_sql(project, dataset), project, location, max_rows=5000)
+    return parse_schema_rows(rows)
 
 
 def sql_escape(val: str) -> str:
@@ -153,14 +400,10 @@ def sql_escape(val: str) -> str:
 
 
 def fetch_date_bounds(project, dataset, location, tables, c):
-    fq_sales = f"`{project}.{dataset}.{tables['sales']}`"
-    rows = run_bq_query(
-        f"SELECT CAST(MAX(DATE({c['transaction_dt']})) AS STRING) AS max_date FROM {fq_sales}",
-        project, location, max_rows=5,
-    )
+    rows = run_bq_query(build_date_bounds_sql(project, dataset, tables, c), project, location, max_rows=5)
     if not rows or not rows[0].get("max_date"):
         raise RuntimeError("No transaction rows found in sales table.")
-    return rows[0]["max_date"]
+    return str(rows[0]["max_date"])[:10]
 
 
 def build_elasticity_ctes(fq_sales, fq_articles, fq_stores, c, caps, train_start_expr, train_end_expr):
@@ -286,7 +529,7 @@ def build_elasticity_ctes(fq_sales, fq_articles, fq_stores, c, caps, train_start
     ),"""
 
 
-def run_backtest(args, tables, c, caps):
+def run_backtest(args, tables, c, caps, max_date_str, data_dir=None, emit_sql=False):
     """Multi-origin, grain-aware, velocity-stratified benchmark of 5 models + asymmetric planning cost."""
     fq_sales = f"`{args.project}.{args.dataset}.{tables['sales']}`"
     fq_articles = f"`{args.project}.{args.dataset}.{tables['articles']}`"
@@ -296,8 +539,6 @@ def run_backtest(args, tables, c, caps):
     grain = args.grain
     if grain == "cluster" and not caps["has_region_cluster"]:
         grain = "sku"
-
-    max_date_str = fetch_date_bounds(args.project, args.dataset, args.location, tables, c)
 
     filters = []
     if caps["has_article_status"]:
@@ -324,14 +565,7 @@ def run_backtest(args, tables, c, caps):
     shelf_life_sel = f"a.{c['shelf_life_days']}" if caps["has_shelf_life"] else "120"
 
     origins = max(1, min(6, args.origins))
-    per_origin_rows = []
-    agg_models = {
-        m: {"actual": 0.0, "daily_ae": 0.0, "hor_ae": 0.0, "plan_cost": 0.0, "wins": 0,
-            "fast_actual": 0.0, "fast_hor_ae": 0.0, "slow_actual": 0.0, "slow_hor_ae": 0.0}
-        for m in ("naive", "timesfm_raw", "timesfm_plan", "tabular_plan", "ensemble")
-    }
-    origin_winners = {m: 0 for m in agg_models}
-
+    origin_sqls = []
     for k_idx in range(origins):
         # Rolling origin offset: k=0 is trailing horizon, k=1 is shifted back by 1*horizon, etc.
         end_offset = k_idx * args.horizon
@@ -633,7 +867,28 @@ def run_backtest(args, tables, c, caps):
           SUM(GREATEST(act_h - ens_h, 0) * unit_gm + GREATEST(ens_h - act_h, 0) * overstock_cost) AS ens_cost
         FROM series_totals;
         """
-        rows = run_bq_query(sql, args.project, args.location)
+        origin_sqls.append((f"backtest_origin_{k_idx + 1}", sql))
+
+    if data_dir:
+        missing_bt = (
+            origin_sqls if emit_sql
+            else [(n, q) for n, q in origin_sqls if not find_data_file(data_dir, n)]
+        )
+        if missing_bt:
+            emit_need_data(data_dir, "extract", missing_bt)
+        origin_results = [load_table_rows(find_data_file(data_dir, n)) for n, _ in origin_sqls]
+    else:
+        origin_results = [run_bq_query(q, args.project, args.location) for _, q in origin_sqls]
+
+    per_origin_rows = []
+    agg_models = {
+        m: {"actual": 0.0, "daily_ae": 0.0, "hor_ae": 0.0, "plan_cost": 0.0, "wins": 0,
+            "fast_actual": 0.0, "fast_hor_ae": 0.0, "slow_actual": 0.0, "slow_hor_ae": 0.0}
+        for m in ("naive", "timesfm_raw", "timesfm_plan", "tabular_plan", "ensemble")
+    }
+    origin_winners = {m: 0 for m in agg_models}
+
+    for k_idx, rows in enumerate(origin_results):
         if not rows:
             continue
         r = rows[0]
@@ -671,7 +926,7 @@ def run_backtest(args, tables, c, caps):
         origin_winners[best_m] += 1
         per_origin_rows.append({
             "origin_index": k_idx + 1,
-            "n_series": int(r.get("n_series") or 0),
+            "n_series": int(float(r.get("n_series") or 0)),
             "best_planning_cost_model": best_m,
             "planning_costs_aud": {m: round(v, 2) for m, v in origin_costs.items()},
         })
@@ -738,6 +993,8 @@ def main():
     parser.add_argument("--ignore-plan", action="store_true", help="Force univariate TimesFM baseline even if commercial_plan exists")
     parser.add_argument("--backtest", action="store_true", help="Run multi-origin rolling backtest comparing 5 models")
     parser.add_argument("--origins", type=int, default=4, help="Number of rolling forecast origins for --backtest (default: 4)")
+    parser.add_argument("--data-dir", default=None, help="Offline MCP/connector mode: directory holding pre-fetched BigQuery result files (schema.json, date_bounds.json, forecast.json). If files are missing, writes DECLARE-free SQL files and exits 0 with a NEED_DATA manifest.")
+    parser.add_argument("--emit-sql", action="store_true", help="Force-emit DECLARE-free SQL files for the current stage into --data-dir (or /tmp/retail_forecast_data) without executing BigQuery.")
     parser.add_argument("--detailed", action="store_true", help="Show full 14-column technical forecast table (default is a concise 7-column buyer action table)")
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     args = parser.parse_args()
@@ -745,7 +1002,28 @@ def main():
     validate_ident(args.project, "project")
     validate_ident(args.dataset, "dataset")
     tables, c = load_schema_map(args.schema_map)
-    schema = introspect_schema(args.project, args.dataset, args.location)
+
+    data_dir = args.data_dir or ("/tmp/retail_forecast_data" if args.emit_sql else None)
+    discovery_queries = [
+        ("schema", build_schema_sql(args.project, args.dataset)),
+        ("date_bounds", build_date_bounds_sql(args.project, args.dataset, tables, c)),
+    ]
+
+    if data_dir:
+        missing_disc = [(n, q) for n, q in discovery_queries if not find_data_file(data_dir, n)]
+        if missing_disc:
+            emit_need_data(data_dir, "discovery", missing_disc)
+        schema = parse_schema_rows(load_table_rows(find_data_file(data_dir, "schema")))
+        db_rows = load_table_rows(find_data_file(data_dir, "date_bounds"))
+        if not db_rows or not (db_rows[0].get("max_date") or db_rows[0].get("end_date")):
+            raise RuntimeError("No transaction rows found in date_bounds result.")
+        max_date_str = str(db_rows[0].get("max_date") or db_rows[0].get("end_date"))[:10]
+    else:
+        try:
+            schema = introspect_schema(args.project, args.dataset, args.location)
+            max_date_str = fetch_date_bounds(args.project, args.dataset, args.location, tables, c)
+        except BqUnavailableError as exc:
+            emit_need_data("/tmp/retail_forecast_data", "discovery", discovery_queries, reason=str(exc))
 
     art_cols = schema.get(tables["articles"], set())
     store_cols = schema.get(tables["stores"], set())
@@ -783,7 +1061,7 @@ def main():
     }
 
     if args.backtest:
-        run_backtest(args, tables, c, caps)
+        run_backtest(args, tables, c, caps, max_date_str, data_dir=data_dir, emit_sql=args.emit_sql)
         return
 
     grain = args.grain
@@ -794,7 +1072,6 @@ def main():
         clamped_from = args.top_skus
         args.top_skus = 5
 
-    max_date_str = fetch_date_bounds(args.project, args.dataset, args.location, tables, c)
     end_date_expr = f"DATE('{max_date_str}')"
     start_date_expr = f"DATE_SUB({end_date_expr}, INTERVAL 180 DAY)"
 
@@ -1182,7 +1459,13 @@ def main():
     {shortfall_filter}
     ORDER BY revenue_at_risk_aud DESC, gross_shortfall DESC;
     """
-    rows = run_bq_query(sql, args.project, args.location)
+    if data_dir:
+        fc_file = find_data_file(data_dir, "forecast")
+        if args.emit_sql or not fc_file:
+            emit_need_data(data_dir, "extract", [("forecast", sql)])
+        rows = load_table_rows(fc_file)
+    else:
+        rows = run_bq_query(sql, args.project, args.location)
     capabilities = {
         "grain": grain,
         "commercial_plan_applied": caps["has_plan"],
@@ -1223,7 +1506,7 @@ def main():
             lead = float(r.get("avg_lead_time_days") or 0)
             gross = float(r.get("gross_shortfall") or 0)
             net = float(r.get("net_shortfall") or 0)
-            promo_days = int(r.get("upcoming_promo_days") or 0)
+            promo_days = int(float(r.get("upcoming_promo_days") or 0))
             rev_risk = float(r.get("revenue_at_risk_aud") or 0)
             gm_risk = float(r.get("gm_at_risk_aud") or 0)
             total_rev_risk += rev_risk
@@ -1251,11 +1534,11 @@ def main():
             lead = float(r.get("avg_lead_time_days") or 0)
             gross = float(r.get("gross_shortfall") or 0)
             net = float(r.get("net_shortfall") or 0)
-            promo_days = int(r.get("upcoming_promo_days") or 0)
+            promo_days = int(float(r.get("upcoming_promo_days") or 0))
             rev_risk = float(r.get("revenue_at_risk_aud") or 0)
             gm_risk = float(r.get("gm_at_risk_aud") or 0)
-            rec_u = int(r.get("rec_order_units") or 0)
-            cp = max(1, int(r.get("case_pack_qty") or 12))
+            rec_u = int(float(r.get("rec_order_units") or 0))
+            cp = max(1, int(float(r.get("case_pack_qty") or 12)))
             ctns = rec_u // cp
             total_rev_risk += rev_risk
             total_gm_risk += gm_risk

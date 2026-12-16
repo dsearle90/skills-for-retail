@@ -72,7 +72,9 @@ flowchart LR
 The core design choice is **Hybrid Neuro-Symbolic Merchandising — combining LLM semantic judgment with deterministic retail math, while keeping the final output dead-simple for buyers**:
 
 - **What the LLM owns (semantic & unstructured retail judgment):** Just as modern recommendation systems blend language models with constrained rankers, Gemini handles what tabular POS columns cannot see—judging flavor/dietary appeal, catching gimmicks or duplicate flavors, spotting single-option dietary/entry-price anchors worth protecting, tailoring picks to local demographic clusters, and writing a **zero-jargon 1-page Buyer Action Plan** (Do Now / Test First / Supplier Talking Points).
-- **What BigQuery & Python own (exact math & hard constraints):** Gemini passes its structured, auditable per-SKU judgments via `--llm-priors-json` into the zero-dependency Python solvers, which handle partition-pruned BigQuery SQL, Empirical-Bayes elasticity decomposition, TimesFM forecasts, correlated Monte Carlo, variety-diversity caps, physical shelf constraints (`cm`, facings, cold chain), and an exact **Pure-Quant vs. Hybrid `$` reconciliation**—so every semantic override is transparent and auditable for Finance.
+- **What BigQuery & Python own (exact math & hard constraints):** Gemini passes its structured, auditable per-SKU judgments via `--llm-priors-json` into the zero-dependency Python solvers, which handle single-statement `DECLARE`-free BigQuery SQL, Empirical-Bayes elasticity decomposition, TimesFM forecasts, correlated Monte Carlo, variety-diversity caps, physical shelf constraints (`cm`, facings, cold chain), and an exact **Pure-Quant vs. Hybrid `$` reconciliation**—so every semantic override is transparent and auditable for Finance.
+- **Built for both BigQuery MCP sandboxes and local CLIs:** Every script supports `--data-dir` offline mode (emitting exact `DECLARE`-free read-only SQL for BigQuery MCP tools like `execute_sql_readonly` and parsing flat JSON dicts, BigQuery REST `schema`/`rows`, JSONL, or CSV directly — no `bq` binary or custom shims required), while still running live via `bq` CLI or `google-cloud-bigquery` locally.
+- **3-part progressive disclosure output:** Every skill leads with a brief plain-English verdict upfront, tucking concise reasoning into a collapsed **`Go Deeper`** toggle and full tables/stress tests into **`Deep Dive & Appendix`** (with no unsolicited charts unless asked).
 
 <details>
 <summary><b>A quick look at the retail data science inside the decision skills</b></summary>
@@ -98,13 +100,13 @@ If you are not using `git` or a command line, click to download the `.zip` files
 | 🟢 **Alt 2** | **Retail Demand Forecasting (TimesFM)** | [![Download](https://img.shields.io/badge/Download-.zip-34A853?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/retail-demand-forecasting.zip) |
 | 🟡 **Alt 3** | **Prospective NPD Swap Analyser** | [![Download](https://img.shields.io/badge/Download-.zip-FBBC05?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/prospective-npd-analyser.zip) |
 | 🔴 **Alt 4** | **Complete Range Review Optimizer** | [![Download](https://img.shields.io/badge/Download-.zip-EA4335?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/range-review-skill.zip) |
-| 📦 **All 4** | **Complete Retail Skills Bundle** | [![Download](https://img.shields.io/badge/Download_All-.zip-1E293B?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/all-retail-skills.zip) |
+| 📦 **All 4** | **Complete Retail Skills Bundle** *(unzip first)* | [![Download](https://img.shields.io/badge/Download_All-.zip-1E293B?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/all-retail-skills.zip) |
 
 ### How to import into Gemini Agent
 
-1. **Download** the skill `.zip` file(s) above (or `all-retail-skills.zip` and unzip it).
+1. **Download** the **4 individual skill `.zip` files** above *(Gemini Agent requires one `SKILL.md` per `.zip` — if you download `all-retail-skills.zip`, unzip it first instead of uploading the combined archive directly)*.
 2. Open **Gemini Agent** (or your Gemini Skills workspace) and select **Skills → Import / Upload Skill**.
-3. Upload each skill `.zip` (or select the unzipped skill folder containing `SKILL.md`).
+3. Upload each individual skill `.zip` (one at a time).
 4. Connect your **BigQuery** data source (either your own retail tables or the synthetic sandbox below) and ask buyer questions in plain English.
 
 <details>
