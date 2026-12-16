@@ -4,7 +4,7 @@
 
 <br/><br/>
 
-[![Download All 4 Skills (.zip)](https://img.shields.io/badge/Download_All_4_Skills-.zip-4285F4?style=for-the-badge&logo=google-drive&logoColor=white)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/all-retail-skills.zip)
+[![Download All 5 Skills (.zip)](https://img.shields.io/badge/Download_All_5_Skills-.zip-4285F4?style=for-the-badge&logo=google-drive&logoColor=white)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/all-retail-skills.zip)
 [![BigQuery + TimesFM](https://img.shields.io/badge/BigQuery-AI.FORECAST_(TimesFM)-34A853?style=for-the-badge&logo=googlecloud&logoColor=white)](#sample-dataset-component-0)
 [![Python 3 Stdlib](https://img.shields.io/badge/Python_3-No_Dependencies-FBBC05?style=for-the-badge&logo=python&logoColor=black)](#2-how-they-work)
 [![Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-EA4335?style=for-the-badge&logo=apache&logoColor=white)](LICENSE)
@@ -33,7 +33,7 @@ This repo is a practical experiment in raising that ceiling for one core retail 
 
 <br/>
 
-The repo contains **4 modular Gemini Agent skills**, organized across four "altitudes" of buyer work. You can use the first two on their own for daily reporting and stockout triage, or combine all four for a full range review:
+The repo contains **5 modular Gemini Agent skills** — four buyer/merchandising skills organized across "altitudes" of a range review, plus a dedicated **Retail Data Scientist** rapid ML workbench:
 
 1. [**`retail-commercial-analytics`**](skills/retail-commercial-analytics/SKILL.md) *(Altitude 1: Sales, Within-SKU Promo Lift & Cluster Affinity)*
    Gives Gemini a schema-adaptive semantic layer over your retail tables in BigQuery. It discovers your schema via `INFORMATION_SCHEMA`, prevents common SQL traps (double-counting `transaction_total` across basket items, dividing Rate of Sale by chain stores instead of *ranged* stores, conflating `OOS` with `NR`/`D`), computes **within-SKU daily velocity promo lift** (controlling for fast-mover mix confounding), and surfaces **store-cluster demographic demand affinity indices**.
@@ -46,6 +46,9 @@ The repo contains **4 modular Gemini Agent skills**, organized across four "alti
 
 4. [**`range-review-skill`**](skills/range-review-skill/SKILL.md) *(Altitude 4: Full 50-SKU Range Review — National or Store-Cluster + Robustness Envelope)*
    Composes the first three skills (including optional `--forecast-json` forward demand signals from Altitude 2) to evaluate an entire category alongside 50 candidate NPDs nationally or per store format/cluster (`--store-type "Metro Express"`, `--region-cluster "Regional"`). It solves Pareto-consistent **Sales-Max**, **Margin-Max**, and **Balanced Optimum** portfolios using spend-normalized dynamic Nested MNL saturation, perishable shrink penalties, and one-time delist clearance exposure, then stress-tests the recommendation across a **4-Regime Portfolio Robustness Envelope** to separate **`NO_REGRET_CORE`** actions from **`CLUSTER_TRIAL_CANDIDATE`** items.
+
+5. [**`retail-data-scientist`**](skills/retail-data-scientist/SKILL.md) *(Data Scientist Track: Rapid Warehouse Topology Audit, Statistical Diagnostics & Supervised ML Workbench)*
+   Built for retail data scientists who want to go from a one-line prompt (*"I'm trying to build a churn prediction model"*) to a rigorous, leak-safe supervised ML baseline in minutes. Autonomously discovers multi-dataset BigQuery topology, flags within-table and missing-domain data gaps, audits statistical nuances (automatic target-leakage quarantine, VIF multicollinearity, train-vs-val PSI drift, class imbalance, calibration ECE, and exact **Breusch-Pagan heteroscedasticity**), benchmarks & optimizes supervised models on strict out-of-time splits (`scikit-learn` / `LightGBM` / `XGBoost` with zero-dependency Python stdlib fallback + BigQuery ML SQL), delivers a succinct 3-part readout, and exports a standalone reproducible `.py` training script artifact.
 
 ---
 
@@ -100,11 +103,12 @@ If you are not using `git` or a command line, click to download the `.zip` files
 | 🟢 **Alt 2** | **Retail Demand Forecasting (TimesFM)** | [![Download](https://img.shields.io/badge/Download-.zip-34A853?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/retail-demand-forecasting.zip) |
 | 🟡 **Alt 3** | **Prospective NPD Swap Analyser** | [![Download](https://img.shields.io/badge/Download-.zip-FBBC05?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/prospective-npd-analyser.zip) |
 | 🔴 **Alt 4** | **Complete Range Review Optimizer** | [![Download](https://img.shields.io/badge/Download-.zip-EA4335?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/range-review-skill.zip) |
-| 📦 **All 4** | **Complete Retail Skills Bundle** *(unzip first)* | [![Download](https://img.shields.io/badge/Download_All-.zip-1E293B?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/all-retail-skills.zip) |
+| 🟣 **DS** | **Retail Data Scientist (Rapid ML Workbench)** | [![Download](https://img.shields.io/badge/Download-.zip-9333EA?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/retail-data-scientist.zip) |
+| 📦 **All 5** | **Complete Retail Skills Bundle** *(unzip first)* | [![Download](https://img.shields.io/badge/Download_All-.zip-1E293B?style=flat-square)](https://github.com/dsearle90/skills-for-retail/raw/main/downloads/all-retail-skills.zip) |
 
 ### How to import into Gemini Agent
 
-1. **Download** the **4 individual skill `.zip` files** above *(Gemini Agent requires one `SKILL.md` per `.zip` — if you download `all-retail-skills.zip`, unzip it first instead of uploading the combined archive directly)*.
+1. **Download** the individual skill `.zip` files above *(Gemini Agent requires one `SKILL.md` per `.zip` — if you download `all-retail-skills.zip`, unzip it first instead of uploading the combined archive directly)*.
 2. Open **Gemini Agent** (or your Gemini Skills workspace) and select **Skills → Import / Upload Skill**.
 3. Upload each individual skill `.zip` (one at a time).
 4. Connect your **BigQuery** data source (either your own retail tables or the synthetic sandbox below) and ask buyer questions in plain English.
@@ -119,7 +123,7 @@ git clone https://github.com/dsearle90/skills-for-retail.git
 cd skills-for-retail
 
 mkdir -p ~/.gemini/config/skills
-for skill in retail-commercial-analytics retail-demand-forecasting prospective-npd-analyser range-review-skill; do
+for skill in retail-commercial-analytics retail-demand-forecasting prospective-npd-analyser range-review-skill retail-data-scientist; do
   ln -sfn "$(pwd)/skills/$skill" ~/.gemini/config/skills/$skill
 done
 
@@ -144,6 +148,7 @@ retail_skills = [
         "retail-demand-forecasting",
         "prospective-npd-analyser",
         "range-review-skill",
+        "retail-data-scientist",
     ]
 ]
 
@@ -242,6 +247,19 @@ Live Pareto-verified hybrid output from `scripts/range_optimizer.py --max-new-li
 
 </details>
 
+<details>
+<summary>🟣 <b>Retail Data Scientist — Rapid topology audit, leakage/statistical checks & supervised ML benchmark</b></summary>
+<br/>
+
+> *"I'm trying to build a churn prediction model."*
+
+Automated end-to-end execution via `scripts/retail_ml_evaluator.py`:
+- **Topology & Missing-Table Audit:** Maps all project datasets into retail domains (`transactions_pos`, `customers_loyalty`, `subscriptions`, `promotions_marketing`, `service_voice_of_customer`) and flags missing high-lift domains (e.g., `digital_clickstream`, `external_macro_competitor`).
+- **Leakage & Statistical Diagnostics:** Auto-quarantines snapshot/post-outcome leakage columns (`lifetime_spend_aud`, `account_status`, `cancel_requested_date`), audits multicollinearity (`VIF > 10`), train-vs-val drift (`PSI`), class imbalance / calibration (`ECE`), and **Breusch-Pagan heteroscedasticity** for regression tasks.
+- **Supervised Benchmark + Python Script Artifact:** Enforces chronological out-of-time splitting, tunes & compares Naive Baseline, Regularized Linear (+ `log1p`), and Gradient Boosted Trees / LightGBM / XGBoost (with zero-dependency Python stdlib fallback + BigQuery ML SQL), delivers a succinct 3-part readout, and exports a standalone reproducible `train_churn_model.py` script.
+
+</details>
+
 ---
 
 ## Adapting to your own BigQuery schema
@@ -298,6 +316,7 @@ skills-for-retail/
 │   ├── retail-commercial-analytics/   # Altitude 1: Schema discovery, KPIs, within-SKU promo lift & cluster affinity
 │   ├── retail-demand-forecasting/     # Altitude 2: Baseline-decomposed TimesFM & 4-origin 5-model backtest
 │   ├── prospective-npd-analyser/      # Altitude 3: NPD swap, break-even frontier & matched-pair store trial designer
-│   └── range-review-skill/            # Altitude 4: 50-SKU national/cluster optimizer & 4-regime robustness envelope
+│   ├── range-review-skill/            # Altitude 4: 50-SKU national/cluster optimizer & 4-regime robustness envelope
+│   └── retail-data-scientist/         # Data Scientist Track: Topology audit, statistical nuances, supervised ML benchmark & .py export
 └── data/                              # Component 0: 5-table synthetic BigQuery sandbox & schema_map example
 ```

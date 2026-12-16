@@ -19,6 +19,7 @@ SKILLS=(
   "retail-demand-forecasting"
   "prospective-npd-analyser"
   "range-review-skill"
+  "retail-data-scientist"
 )
 
 (
