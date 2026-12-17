@@ -2,25 +2,19 @@
 name: retail-data-scientist
 license: Apache-2.0
 description: >-
-  Rapid, automated retail data science workbench for building and evaluating
-  traditional supervised ML models (churn, CLV/forward spend, propensity/promo
-  response, demand/elasticity, shrink/waste, returns, store performance) over
-  any retail BigQuery warehouse. Autonomously maps multi-dataset topology,
-  audits within-table and missing-table data gaps, detects target leakage,
-  biases, multicollinearity (VIF), temporal drift (PSI), and heteroscedasticity
-  (Breusch-Pagan), benchmarks and optimizes supervised models on leak-safe
-  out-of-time splits, reports concise 3-part results, and exports a standalone
-  reproducible Python training script artifact. Use when a data scientist asks
-  to explore data for modelling, build a churn/CLV/propensity/shrink/returns
-  model, audit data quality/nuances for ML, or rapidly benchmark supervised
-  models. Don't use for buyer sales reporting (use retail-commercial-analytics),
-  TimesFM stockout forecasting (use retail-demand-forecasting), 1-for-1 NPD
-  swaps (use prospective-npd-analyser), or 50-SKU shelf optimization (use
-  range-review-skill).
+  Automated retail data science workbench for building and evaluating
+  supervised ML models (churn, CLV, propensity, demand, shrink, returns) over
+  any retail BigQuery warehouse. Maps multi-dataset topology, audits data gaps,
+  leakage, biases, VIF, PSI drift, and Breusch-Pagan heteroscedasticity,
+  benchmarks tuned models on out-of-time splits, reports concise 3-part
+  results, and exports a standalone Python script. Use for retail ML modelling
+  or data audits. Don't use for buyer reporting (retail-commercial-analytics),
+  TimesFM stockouts (retail-demand-forecasting), NPD swaps
+  (prospective-npd-analyser), or shelf optimization (range-review-skill).
 metadata:
   display_name: Retail Data Scientist (Rapid ML Workbench)
-  display_description: Automated retail warehouse topology audit, statistical diagnostics (leakage, VIF, PSI, Breusch-Pagan), fast supervised model benchmarking & standalone Python script export.
-  version: "1.3.0"
+  display_description: Automated retail topology audit, statistical diagnostics (leakage, VIF, PSI, Breusch-Pagan), supervised ML benchmark & Python script export.
+  version: "1.3.1"
 ---
 
 # Retail Data Scientist — Rapid ML Workbench
